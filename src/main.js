@@ -429,6 +429,7 @@ function viewBoard() {
       <p class="muted small row">${multLegend()} <span>🔒 = hidden until that player's game kicks off. Your own row always shows your picks.</span></p>
     </div>
     <div class="board-cards">
+      <div class="rotate-hint">📱↻ Turn your phone sideways for the full board table</div>
       ${rows.map(({ e, s, rank }) => `<div class="card bcard ${e.id === me ? 'me' : ''}">
         <a class="bhead" href="#/team/${esc(e.id)}"><span class="rank">${rank}</span>${avatar(e.ownerName || e.teamName)}
           <span class="bname"><b>${esc(e.teamName)}</b><small>${esc(e.ownerName || '')}</small></span>
