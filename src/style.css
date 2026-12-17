@@ -65,3 +65,26 @@ details summary { cursor: pointer; }
 #toast.show { display: block; }
 #toast.msg.ok { background: color-mix(in srgb, var(--good) 18%, var(--card)); }
 #toast.msg.err { background: color-mix(in srgb, var(--bad) 18%, var(--card)); }
+.games { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.board table { min-width: 900px; }
+.board th, .board td { padding: 6px; vertical-align: top; }
+.board .sticky { position: sticky; left: 0; background: var(--card); z-index: 1; min-width: 130px; }
+.board tr.me .sticky { background: var(--accent-soft); }
+.cell { min-width: 92px; font-size: 13px; }
+.cell .pname { font-weight: 600; white-space: nowrap; }
+.cell .psub { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.cell .psub b { color: var(--text); }
+.cell.hidden { color: var(--muted); text-align: center; }
+.cell.pending .pname { color: var(--muted); }
+main.wide { max-width: 1400px; }
+/* Multiplier colors, matching the original spreadsheet */
+.m1 { --mbg: #d1d1d1; --mfg: #14181f; }
+.m2 { --mbg: #0f9ed5; --mfg: #fff; }
+.m3 { --mbg: #4ea72e; --mfg: #fff; }
+.m4 { --mbg: #ffc000; --mfg: #14181f; }
+.cell.m1, .cell.m2, .cell.m3, .cell.m4 { background: var(--mbg); color: var(--mfg); border: 2px solid var(--card); border-radius: 6px; }
+.cell[class*=" m"] .psub, .cell[class*=" m"] .psub b, .cell[class*=" m"] .pname { color: inherit; }
+.cell[class*=" m"] .psub { opacity: .85; }
+.cell.pending { opacity: .75; }
+.mbadge { display: inline-block; min-width: 30px; text-align: center; padding: 1px 7px; border-radius: 99px;
+  font-size: 12px; font-weight: 700; background: var(--mbg); color: var(--mfg); }

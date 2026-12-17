@@ -2,13 +2,14 @@
 import { readFileSync } from 'node:fs';
 import { test, before, after, beforeEach } from 'node:test';
 import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, Timestamp } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, Timestamp } from 'firebase/firestore';
 
 const S = 'seasons/test';
 let env;
 const past = Timestamp.fromMillis(Date.now() - 3600e3);
 const future = Timestamp.fromMillis(Date.now() + 3600e3);
-const lineup = { slots: { QB: 'p1', RB1: 'p2' } };
+const kcPick = { slots: { QB: 'patrick-mahomes-kc' } };
+const phiPick = { slots: { RB1: 'saquon-barkley-phi' } };
 
 before(async () => {
   env = await initializeTestEnvironment({
@@ -22,15 +23,20 @@ beforeEach(async () => {
   await env.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
     await setDoc(doc(db, 'admins/admin'), {});
-    await setDoc(doc(db, S), { entryOpen: true, locks: { wildcard: past, divisional: future } });
+    await setDoc(doc(db, S), { entryOpen: true });
+    // KC's wild card game has started; PHI's hasn't. BUF has no kickoff set.
+    await setDoc(doc(db, `${S}/nflTeams/KC`), { kickoffs: { wildcard: past } });
+    await setDoc(doc(db, `${S}/nflTeams/PHI`), { kickoffs: { wildcard: future } });
     await setDoc(doc(db, `${S}/entries/alice`), { teamName: 'A' });
     await setDoc(doc(db, `${S}/entries/bob`), { teamName: 'B' });
-    await setDoc(doc(db, `${S}/entries/bob/lineups/wildcard`), lineup);
-    await setDoc(doc(db, `${S}/entries/bob/lineups/divisional`), lineup);
+    await setDoc(doc(db, `${S}/entries/bob/picks/wildcard_KC`), kcPick);
+    await setDoc(doc(db, `${S}/entries/bob/picks/wildcard_PHI`), phiPick);
+    await setDoc(doc(db, `${S}/entries/alice/picks/wildcard_KC`), kcPick);
   });
 });
 
 const as = (uid) => (uid ? env.authenticatedContext(uid) : env.unauthenticatedContext()).firestore();
+const pick = (owner, id) => `${S}/entries/${owner}/picks/${id}`;
 
 test('signed-out users read nothing', () => assertFails(getDoc(doc(as(null), S))));
 test('user creates own entry', () =>
@@ -41,15 +47,41 @@ test('user cannot write stats', () =>
   assertFails(setDoc(doc(as('alice'), `${S}/stats/wildcard_p1`), { td: 9 })));
 test('admin writes stats', () =>
   assertSucceeds(setDoc(doc(as('admin'), `${S}/stats/wildcard_p1`), { td: 1 })));
-test('user sets lineup before lock', () =>
-  assertSucceeds(setDoc(doc(as('alice'), `${S}/entries/alice/lineups/divisional`), lineup)));
-test('user cannot set lineup after lock', () =>
-  assertFails(setDoc(doc(as('alice'), `${S}/entries/alice/lineups/wildcard`), lineup)));
-test('others\u2019 lineup hidden before lock', () =>
-  assertFails(getDoc(doc(as('alice'), `${S}/entries/bob/lineups/divisional`))));
-test('others\u2019 lineup visible after lock', () =>
-  assertSucceeds(getDoc(doc(as('alice'), `${S}/entries/bob/lineups/wildcard`))));
-test('user cannot edit another user\u2019s lineup', () =>
-  assertFails(setDoc(doc(as('alice'), `${S}/entries/bob/lineups/divisional`), lineup)));
+test('user cannot set kickoff times', () =>
+  assertFails(setDoc(doc(as('alice'), `${S}/nflTeams/PHI`), { kickoffs: {} })));
+
+// Locking per player game
+test('pick a player whose game has not started', () =>
+  assertSucceeds(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), phiPick)));
+test('pick from a team with no kickoff set yet', () =>
+  assertSucceeds(setDoc(doc(as('alice'), pick('alice', 'wildcard_BUF')), { slots: { WR1: 'josh-allen-buf' } })));
+test('cannot add a player after his game started', () =>
+  assertFails(setDoc(doc(as('carl'), pick('alice', 'wildcard_KC')), kcPick)));
+test('cannot change a pick after his game started', () =>
+  assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_KC')), { slots: { QB: 'carson-wentz-kc' } })));
+test('cannot drop a pick after his game started', () =>
+  assertFails(deleteDoc(doc(as('alice'), pick('alice', 'wildcard_KC')))));
+test('cannot put another team\u2019s player in a bucket', () =>
+  assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { QB: 'patrick-mahomes-kc' } })));
+test('cannot use an unknown slot name', () =>
+  assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { QB2: 'jalen-hurts-phi' } })));
+test('cannot edit another user\u2019s picks', () =>
+  assertFails(setDoc(doc(as('alice'), pick('bob', 'wildcard_PHI')), phiPick)));
+test('admin can fix a locked pick', () =>
+  assertSucceeds(setDoc(doc(as('admin'), pick('alice', 'wildcard_KC')), kcPick)));
+
+// Visibility per player game
+test('others see a pick once his game started', () =>
+  assertSucceeds(getDoc(doc(as('alice'), pick('bob', 'wildcard_KC')))));
+test('others cannot see a pick before his game', () =>
+  assertFails(getDoc(doc(as('alice'), pick('bob', 'wildcard_PHI')))));
+test('owner sees own unstarted picks', () =>
+  assertSucceeds(getDoc(doc(as('bob'), pick('bob', 'wildcard_PHI')))));
+test('owner can list own picks', () =>
+  assertSucceeds(getDocs(collection(as('bob'), `${S}/entries/bob/picks`))));
+test('others cannot list someone\u2019s picks', () =>
+  assertFails(getDocs(collection(as('alice'), `${S}/entries/bob/picks`))));
+test('admin can list anyone\u2019s picks', () =>
+  assertSucceeds(getDocs(collection(as('admin'), `${S}/entries/bob/picks`))));
 test('nobody can grant themselves admin', () =>
   assertFails(setDoc(doc(as('alice'), 'admins/alice'), {})));

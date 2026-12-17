@@ -6,7 +6,8 @@ import {
   reauthenticateWithCredential, EmailAuthProvider, updatePassword,
 } from 'firebase/auth';
 import {
-  collection, doc, onSnapshot, setDoc, deleteDoc, updateDoc, serverTimestamp, Timestamp, writeBatch, disableNetwork, enableNetwork,
+  collection, doc, onSnapshot, getDoc, setDoc, deleteDoc, updateDoc, serverTimestamp, Timestamp, writeBatch,
+  deleteField, disableNetwork, enableNetwork,
 } from 'firebase/firestore';
 import { ROUNDS, SLOTS, SLOT_POSITIONS, basePoints, multiplierFor } from './scoring.js';
 
@@ -19,47 +20,70 @@ const seasonPath = `seasons/${SEASON_ID}`;
 const app = document.getElementById('app');
 
 // ---------- state ----------
+// Picks are stored per round per NFL team ("wildcard_KC"), so each bucket
+// locks and is revealed to everyone at that team's kickoff.
 const S = {
   user: null, authReady: false, isAdmin: false,
   season: null, players: new Map(), nflTeams: new Map(), stats: new Map(),
-  entries: new Map(), lineups: new Map(), // uid -> { round: lineupDoc }
+  entries: new Map(),
+  picks: new Map(), // uid -> Map(pickId -> slots)
   draft: {}, // round -> slots being edited
-  draftRound: null, newTeamName: '', msg: null, signupMode: false,
+  draftRound: null, boardRound: null, newTeamName: '', msg: null, signupMode: false,
   adminTab: 'season', adminRound: null, bulk: '',
 };
 let dataUnsubs = [];
-const lineupUnsubs = new Map(); // `${uid}/${round}` -> unsub
+const pickListeners = new Map(); // uid -> unsub (own picks, or everyone's for admins)
+const fetched = new Set(); // `${uid}/${pickId}` already read after kickoff
 
 // ---------- helpers ----------
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = (n) => (Math.round(n * 100) / 100).toLocaleString(undefined, { maximumFractionDigits: 2 });
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-const lockOf = (round) => S.season?.locks?.[round]?.toDate?.() || null;
-const isLocked = (round) => { const t = lockOf(round); return !!t && Date.now() >= t.getTime(); };
 const currentRound = () => S.season?.currentRound || 'wildcard';
+const kickoff = (team, round) => S.nflTeams.get(team)?.kickoffs?.[round]?.toDate?.() || null;
+const started = (team, round) => { const t = kickoff(team, round); return !!t && Date.now() >= t.getTime(); };
 const teamAlive = (team, round) => {
   const elim = S.nflTeams.get(team)?.eliminatedRound;
   return !elim || ROUNDS.indexOf(elim) >= ROUNDS.indexOf(round);
 };
+const allTeams = () => [...new Set([...S.players.values()].map((p) => p.team))].sort();
+const roundTeams = (round) => allTeams().filter((t) => teamAlive(t, round));
+// Every team still alive in this round has kicked off: unknown slots are empty, not hidden.
+const roundAllStarted = (round) => roundTeams(round).every((t) => started(t, round));
 const toLocalInput = (d) => (d ? new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '');
 const when = (d) => d.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const whenShort = (d) => d.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 function until(d) {
   const ms = d.getTime() - Date.now();
-  if (ms <= 0) return 'locked';
+  if (ms <= 0) return 'started';
   const h = Math.floor(ms / 3.6e6), m = Math.floor((ms % 3.6e6) / 6e4);
   return h >= 48 ? `${Math.floor(h / 24)} days` : h ? `${h}h ${m}m` : `${m}m`;
 }
+const shortName = (name) => { const p = name.split(' '); return p.length > 1 ? `${p[0][0]}. ${p.slice(1).join(' ')}` : name; };
 function flash(text, ok = true) { S.msg = { text, ok }; render(true); setTimeout(() => { if (S.msg?.text === text) { S.msg = null; render(); } }, 4000); }
-const msgHtml = () => '';
 const toast = document.createElement('div'); toast.id = 'toast'; document.body.appendChild(toast);
 function renderToast() {
   toast.className = S.msg ? `msg ${S.msg.ok ? 'ok' : 'err'} show` : '';
   toast.textContent = S.msg?.text || '';
 }
+const multBadge = (m) => (m ? `<span class="mbadge m${m}">×${m}</span>` : '');
+const multLegend = () => [1, 2, 3, 4].map(multBadge).join(' ');
+const sortObj = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v).sort());
+
+// uid -> { round: { slots } } built from whatever buckets this user can see.
+function lineupsOf(uid) {
+  const out = {};
+  for (const [id, slots] of S.picks.get(uid) || []) {
+    const [round] = id.split('_');
+    out[round] ??= { slots: {} };
+    Object.assign(out[round].slots, slots);
+  }
+  return out;
+}
 
 // ---------- scoring ----------
 function scoreEntry(uid) {
-  const lu = S.lineups.get(uid) || {};
+  const lu = lineupsOf(uid);
   const byRound = {}; let total = 0;
   ROUNDS.forEach((r, i) => {
     const slots = lu[r]?.slots;
@@ -72,72 +96,79 @@ function scoreEntry(uid) {
     }
     byRound[r] = pts; total += pts;
   });
-  const cr = currentRound();
-  const cur = lu[cr]?.slots || {};
-  let alive = 0, left = 0;
-  for (const pid of Object.values(cur)) {
-    const p = S.players.get(pid); if (!p) continue;
-    if (teamAlive(p.team, cr)) { alive++; if (!S.stats.has(`${cr}_${pid}`)) left++; }
-  }
-  return { byRound, total, alive, left, picked: Object.values(cur).filter(Boolean).length };
+  return { byRound, total, lu };
 }
 
 // ---------- data subscriptions ----------
 function subscribeData() {
   dataUnsubs.forEach((u) => u()); dataUnsubs = [];
   const onErr = (e) => console.error(e);
-  dataUnsubs.push(onSnapshot(doc(db, seasonPath), (d) => { S.season = d.exists() ? d.data() : null; scheduleLockTimers(); syncLineupSubs(); render(); }, onErr));
+  dataUnsubs.push(onSnapshot(doc(db, seasonPath), (d) => { S.season = d.exists() ? d.data() : null; render(); }, onErr));
   const coll = (name, map, after) => dataUnsubs.push(onSnapshot(collection(db, `${seasonPath}/${name}`), (qs) => {
     map.clear(); qs.forEach((d) => map.set(d.id, { id: d.id, ...d.data() })); after?.(); render();
   }, onErr));
-  coll('players', S.players); coll('nflTeams', S.nflTeams); coll('stats', S.stats);
-  coll('entries', S.entries, syncLineupSubs);
-  dataUnsubs.push(onSnapshot(doc(db, `admins/${S.user.uid}`), (d) => { S.isAdmin = d.exists(); syncLineupSubs(); render(); }, () => {}));
+  coll('players', S.players, syncPicks); coll('stats', S.stats);
+  coll('nflTeams', S.nflTeams, () => { scheduleKickoffTimers(); syncPicks(); });
+  coll('entries', S.entries, syncPicks);
+  dataUnsubs.push(onSnapshot(doc(db, `admins/${S.user.uid}`), (d) => { S.isAdmin = d.exists(); syncPicks(); render(); }, () => {}));
 }
 
-// Others' lineups are readable only after the round locks (enforced by rules).
-function syncLineupSubs() {
+function listenPicks(uid) {
+  if (pickListeners.has(uid)) return;
+  pickListeners.set(uid, onSnapshot(collection(db, `${seasonPath}/entries/${uid}/picks`), (qs) => {
+    const m = new Map(); qs.forEach((d) => m.set(d.id, d.data().slots || {}));
+    S.picks.set(uid, m); render();
+  }, () => pickListeners.delete(uid)));
+}
+
+// Own picks (and everyone's, for admins) are live. Other people's buckets are
+// read once each, right after that team kicks off: they can't change after.
+function syncPicks() {
   if (!S.user) return;
+  listenPicks(S.user.uid);
   for (const uid of S.entries.keys()) {
-    for (const r of ROUNDS) {
-      const key = `${uid}/${r}`;
-      if (lineupUnsubs.has(key)) continue;
-      if (!(uid === S.user.uid || S.isAdmin || isLocked(r))) continue;
-      lineupUnsubs.set(key, onSnapshot(doc(db, `${seasonPath}/entries/${uid}/lineups/${r}`), (d) => {
-        const lu = S.lineups.get(uid) || {};
-        if (d.exists()) lu[r] = d.data(); else delete lu[r];
-        S.lineups.set(uid, lu); render();
-      }, () => {
-        // Denied right at lock time: the open connection can still carry
-        // pre-lock state, so reconnect once and resubscribe.
-        lineupUnsubs.delete(key);
-        if (isLocked(r)) reconnectSoon();
-      }));
+    if (uid === S.user.uid) continue;
+    if (S.isAdmin) { listenPicks(uid); continue; }
+    for (const round of ROUNDS) {
+      for (const team of allTeams()) {
+        if (!started(team, round)) continue;
+        const id = `${round}_${team}`, key = `${uid}/${id}`;
+        if (fetched.has(key)) continue;
+        fetched.add(key);
+        getDoc(doc(db, `${seasonPath}/entries/${uid}/picks/${id}`)).then((d) => {
+          const m = S.picks.get(uid) || new Map();
+          if (d.exists()) m.set(id, d.data().slots || {}); else m.delete(id);
+          S.picks.set(uid, m); render();
+        }, () => { fetched.delete(key); reconnectSoon(); });
+      }
     }
   }
 }
+// A read denied right at kickoff can be the open connection's pre-kickoff
+// state; reconnect once and try again.
 let reconnecting = null;
 function reconnectSoon() {
   if (reconnecting) return;
   reconnecting = setTimeout(async () => {
-    try { await disableNetwork(db); await enableNetwork(db); } finally { reconnecting = null; syncLineupSubs(); }
-  }, 2000);
+    try { await disableNetwork(db); await enableNetwork(db); } finally { reconnecting = null; syncPicks(); }
+  }, 3000);
 }
-setInterval(() => { syncLineupSubs(); render(); }, 30000);
+setInterval(() => { syncPicks(); render(); }, 30000);
 
-// Fire right after each round's lock so picks appear without waiting.
-let lockTimers = [];
-function scheduleLockTimers() {
-  lockTimers.forEach(clearTimeout);
-  lockTimers = ROUNDS.map(lockOf).filter((t) => t && t > Date.now() && t - Date.now() < 2 ** 31 - 1)
-    .map((t) => setTimeout(() => { syncLineupSubs(); render(); }, t - Date.now() + 1500));
+let kickoffTimers = [];
+function scheduleKickoffTimers() {
+  kickoffTimers.forEach(clearTimeout);
+  const now = Date.now();
+  kickoffTimers = [...S.nflTeams.values()].flatMap((t) => Object.values(t.kickoffs || {}))
+    .map((ts) => ts.toDate().getTime()).filter((t) => t > now && t - now < 2 ** 31 - 1)
+    .map((t) => setTimeout(() => { syncPicks(); render(); }, t - now + 1500));
 }
 
 function clearData() {
   dataUnsubs.forEach((u) => u()); dataUnsubs = [];
-  lineupUnsubs.forEach((u) => u()); lineupUnsubs.clear();
+  pickListeners.forEach((u) => u()); pickListeners.clear(); fetched.clear();
   Object.assign(S, { season: null, isAdmin: false, draft: {}, draftRound: null });
-  [S.players, S.nflTeams, S.stats, S.entries, S.lineups].forEach((m) => m.clear());
+  [S.players, S.nflTeams, S.stats, S.entries, S.picks].forEach((m) => m.clear());
 }
 
 // ---------- routing ----------
@@ -166,14 +197,15 @@ function draw(navigated) {
   const a = document.activeElement;
   if (!navigated && app.contains(a) && /^(INPUT|TEXTAREA)$/.test(a.tagName)) { pending = true; return; }
   pending = false;
-  const views = { standings: viewStandings, team: viewTeam, lineup: viewLineup, rules: viewRules, admin: viewAdmin };
+  app.classList.toggle('wide', r.name === 'board');
+  const views = { standings: viewStandings, board: viewBoard, team: viewTeam, lineup: viewLineup, rules: viewRules, admin: viewAdmin };
   app.innerHTML = (views[r.name] || viewStandings)(r.arg);
 }
 const redrawAdmin = () => render(true);
 
 function renderHeader() {
   const r = route().name;
-  const links = [['standings', 'Standings'], ['lineup', 'My Lineup'], ['rules', 'Rules']];
+  const links = [['standings', 'Standings'], ['board', 'Board'], ['lineup', 'My Lineup'], ['rules', 'Rules']];
   if (S.isAdmin) links.push(['admin', 'Admin']);
   document.getElementById('nav').innerHTML = S.user
     ? links.map(([k, label]) => `<a href="#/${k}" class="${r === k || (r === 'team' && k === 'standings') ? 'on' : ''}">${label}</a>`).join('')
@@ -193,7 +225,6 @@ function viewSignedOut() {
       <button data-act="mode-in" class="${up ? '' : 'on'}">Sign in</button>
       <button data-act="mode-up" class="${up ? 'on' : ''}">First time here</button>
     </div>
-    ${msgHtml()}
     <form id="authForm" class="login">
       <input id="loginName" autocomplete="username" placeholder="Your name" maxlength="40" required value="${esc(S.loginName || '')}" />
       <input id="loginPin" type="password" inputmode="numeric" autocomplete="${up ? 'new-password' : 'current-password'}" placeholder="${up ? 'Make a PIN (4–8 digits)' : 'PIN'}" maxlength="8" required />
@@ -204,85 +235,134 @@ function viewSignedOut() {
   </div>`;
 }
 
+function gamesStrip(round) {
+  const teams = roundTeams(round);
+  if (!teams.length) return '';
+  const sorted = teams.map((t) => ({ t, k: kickoff(t, round) }))
+    .sort((a, b) => (a.k?.getTime() ?? Infinity) - (b.k?.getTime() ?? Infinity) || a.t.localeCompare(b.t));
+  return `<div class="games">${sorted.map(({ t, k }) => (k && Date.now() >= k.getTime()
+    ? `<span class="pill">🔓 ${esc(t)} kicked off</span>`
+    : `<span class="pill locked">🔒 ${esc(t)} · ${k ? esc(whenShort(k)) : 'time TBD'}</span>`)).join('')}</div>`;
+}
+
 function seasonBanner() {
   if (!S.season) return `<div class="card muted">The ${esc(SEASON_ID)} season hasn't been set up yet.</div>`;
-  const cr = currentRound(), lock = lockOf(cr);
-  return `<div class="card row">
-    <div><b>${ROUND_NAMES[cr]}</b> <span class="muted">round</span></div>
-    <div class="spacer"></div>
-    ${lock ? (isLocked(cr)
-      ? `<span class="pill locked">Lineups locked</span>`
-      : `<span class="pill">Locks ${esc(when(lock))} · ${until(lock)}</span>`)
-      : `<span class="muted small">Lock time not set yet</span>`}
+  const cr = currentRound();
+  const next = roundTeams(cr).map((t) => kickoff(t, cr)).filter((k) => k && k > Date.now()).sort((a, b) => a - b)[0];
+  return `<div class="card">
+    <div class="row"><div><b>${ROUND_NAMES[cr]}</b> <span class="muted">round</span></div>
+      <div class="spacer"></div>
+      ${next ? `<span class="small muted">Next kickoff ${esc(when(next))} · ${until(next)}</span>` : ''}</div>
+    ${gamesStrip(cr)}
   </div>`;
+}
+
+function rankedEntries() {
+  const rows = [...S.entries.values()].map((e) => ({ e, s: scoreEntry(e.id) }))
+    .sort((a, b) => b.s.total - a.s.total || a.e.teamName.localeCompare(b.e.teamName));
+  let rank = 0, prev = null;
+  rows.forEach((row, i) => { if (row.s.total !== prev) { rank = i + 1; prev = row.s.total; } row.rank = rank; });
+  return rows;
 }
 
 function viewStandings() {
   const me = S.user.uid;
-  const rows = [...S.entries.values()].map((e) => ({ e, s: scoreEntry(e.id) }))
-    .sort((a, b) => b.s.total - a.s.total || a.e.teamName.localeCompare(b.e.teamName));
-  let rank = 0, prev = null;
-  const body = rows.map(({ e, s }, i) => {
-    if (s.total !== prev) { rank = i + 1; prev = s.total; }
-    return `<tr class="${e.id === me ? 'me' : ''}">
+  const rows = rankedEntries();
+  const body = rows.map(({ e, s, rank }) => `<tr class="${e.id === me ? 'me' : ''}">
       <td class="num">${rank}</td>
       <td><a href="#/team/${esc(e.id)}">${esc(e.teamName)}</a><div class="muted small">${esc(e.ownerName || '')}</div></td>
       ${ROUNDS.map((r) => `<td class="num">${s.byRound[r] != null ? fmt(s.byRound[r]) : '<span class="muted">–</span>'}</td>`).join('')}
       <td class="num"><b>${fmt(s.total)}</b></td>
-      <td class="num">${isLocked(currentRound()) || e.id === me || S.isAdmin ? `${s.alive}<span class="muted">/${s.picked}</span>` : '<span class="muted">–</span>'}</td>
-    </tr>`;
-  }).join('');
+    </tr>`).join('');
   const mine = S.entries.get(me);
   return `${seasonBanner()}
     ${!mine && S.season?.entryOpen ? `<div class="card row"><span>You're not in yet.</span><div class="spacer"></div><a class="btn" href="#/lineup">Join the pool</a></div>` : ''}
     <div class="card scroll">
-      <h1>Standings</h1>
+      <div class="row"><h1 style="margin:0">Standings</h1><div class="spacer"></div><a href="#/board" class="small">See everyone's picks →</a></div>
       ${rows.length ? `<table>
-        <thead><tr><th class="num">#</th><th>Team</th>${ROUNDS.map((r) => `<th class="num">${ROUND_NAMES[r]}</th>`).join('')}<th class="num">Total</th><th class="num" title="Players still alive this round">Alive</th></tr></thead>
+        <thead><tr><th class="num">#</th><th>Team</th>${ROUNDS.map((r) => `<th class="num">${ROUND_NAMES[r]}</th>`).join('')}<th class="num">Total</th></tr></thead>
         <tbody>${body}</tbody></table>`
       : '<p class="muted">No teams yet.</p>'}
-      <p class="muted small">Other teams' picks appear once each round locks. Scores update live as stats come in.</p>
+      <p class="muted small">Each pick is revealed when that player's game kicks off. Scores update live as stats come in.</p>
+    </div>`;
+}
+
+// One cell per pick: revealed player with points, 🔒 if still hidden, — if empty.
+function pickCell(uid, lu, round, slot) {
+  const ri = ROUNDS.indexOf(round);
+  const pid = lu[round]?.slots?.[slot];
+  const p = pid && S.players.get(pid);
+  if (!p) {
+    const hidden = uid !== S.user.uid && !S.isAdmin && !roundAllStarted(round);
+    return hidden ? '<td class="cell hidden" title="Hidden until his game kicks off">🔒</td>' : '<td class="cell muted">—</td>';
+  }
+  const st = S.stats.get(`${round}_${p.id}`);
+  const m = multiplierFor(lu, slot, ri);
+  const live = started(p.team, round);
+  return `<td class="cell m${m} ${live ? '' : 'pending'}" title="${esc(p.name)} (${esc(p.pos)}, ${esc(p.team)}) · ×${m}">
+    <div class="pname">${esc(shortName(p.name))}</div>
+    <div class="psub">${esc(p.team)} · ×${m}${st ? ` · <b>${fmt(basePoints(st) * m)}</b>` : live ? '' : ' · 🔒'}</div></td>`;
+}
+
+function viewBoard() {
+  const round = S.boardRound || currentRound();
+  const rows = rankedEntries();
+  const me = S.user.uid;
+  return `<div class="tabs">${ROUNDS.map((r) => `<button data-boardround="${r}" class="${r === round ? 'on' : ''}">${ROUND_NAMES[r]}</button>`).join('')}</div>
+    <div class="card">
+      <h1 style="margin:0 0 6px">${ROUND_NAMES[round]} board</h1>
+      ${gamesStrip(round)}
+    </div>
+    <div class="card scroll board">
+      ${rows.length ? `<table>
+        <thead><tr><th class="sticky">Team</th>${SLOTS.map((s) => `<th>${s}</th>`).join('')}<th class="num">Rd</th><th class="num">Total</th></tr></thead>
+        <tbody>${rows.map(({ e, s }) => `<tr class="${e.id === me ? 'me' : ''}">
+          <td class="sticky"><a href="#/team/${esc(e.id)}">${esc(e.teamName)}</a><div class="muted small">${esc(e.ownerName || '')}</div></td>
+          ${SLOTS.map((slot) => pickCell(e.id, s.lu, round, slot)).join('')}
+          <td class="num">${s.byRound[round] != null ? fmt(s.byRound[round]) : '–'}</td>
+          <td class="num"><b>${fmt(s.total)}</b></td></tr>`).join('')}
+        </tbody></table>` : '<p class="muted">No teams yet.</p>'}
+      <p class="muted small row">${multLegend()} <span>🔒 = hidden until that player's game kicks off. Your own row always shows your picks.</span></p>
     </div>`;
 }
 
 function viewTeam(uid) {
   const e = S.entries.get(uid);
   if (!e) return `<div class="card">Team not found. <a href="#/">Back</a></div>`;
-  const lu = S.lineups.get(uid) || {};
-  const s = scoreEntry(uid);
+  const { lu, byRound, total } = scoreEntry(uid);
   const rounds = ROUNDS.map((r, i) => {
-    const slots = lu[r]?.slots;
-    const visible = uid === S.user.uid || S.isAdmin || isLocked(r);
-    if (!visible) return `<div class="card"><h2>${ROUND_NAMES[r]}</h2><p class="muted">Hidden until lineups lock.</p></div>`;
-    if (!slots) return '';
+    if (!lu[r] && (uid === S.user.uid || S.isAdmin || roundAllStarted(r))) return '';
     const rows = SLOTS.map((slot) => {
-      const p = S.players.get(slots[slot]);
-      if (!p) return `<tr><td>${slot}</td><td class="muted">—</td><td></td><td></td><td></td></tr>`;
+      const p = S.players.get(lu[r]?.slots?.[slot]);
+      if (!p) {
+        const hidden = uid !== S.user.uid && !S.isAdmin && !roundAllStarted(r);
+        return `<tr><td>${slot}</td><td class="muted">${hidden ? '🔒 Hidden until his game kicks off' : '—'}</td><td></td><td></td><td></td></tr>`;
+      }
       const st = S.stats.get(`${r}_${p.id}`);
       const m = multiplierFor(lu, slot, i), base = st ? basePoints(st) : null;
       return `<tr><td>${slot}</td>
         <td>${esc(p.name)} <span class="muted small">${esc(p.pos)} · ${esc(p.team)}</span>${teamAlive(p.team, r) ? '' : ' <span class="pill out">out</span>'}</td>
         <td class="num">${base == null ? '<span class="muted">–</span>' : fmt(base)}</td>
-        <td class="num">×${m}</td>
+        <td class="num">${multBadge(m)}</td>
         <td class="num"><b>${base == null ? '' : fmt(base * m)}</b></td></tr>`;
     }).join('');
-    return `<div class="card scroll"><h2>${ROUND_NAMES[r]} <span class="muted small">${fmt(s.byRound[r] || 0)} pts</span></h2>
+    return `<div class="card scroll"><h2>${ROUND_NAMES[r]} <span class="muted small">${fmt(byRound[r] || 0)} pts</span></h2>
       <table><thead><tr><th>Slot</th><th>Player</th><th class="num">Pts</th><th class="num">Mult</th><th class="num">Total</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }).join('');
   return `<p><a href="#/">← Standings</a></p>
-    <h1>${esc(e.teamName)} <span class="muted small">${esc(e.ownerName || '')} · ${fmt(s.total)} pts</span></h1>
-    ${rounds || '<div class="card muted">No lineups yet.</div>'}`;
+    <h1>${esc(e.teamName)} <span class="muted small">${esc(e.ownerName || '')} · ${fmt(total)} pts</span></h1>
+    ${rounds || '<div class="card muted">No picks to show yet.</div>'}`;
 }
 
 function draftFor(round) {
   if (S.draft[round]) return S.draft[round];
-  const lu = S.lineups.get(S.user.uid) || {};
+  const lu = lineupsOf(S.user.uid);
   let slots = lu[round]?.slots;
   if (!slots) {
     // Start from last round's lineup so kept players earn their multiplier.
     const prev = ROUNDS.slice(0, ROUNDS.indexOf(round)).reverse().map((r) => lu[r]?.slots).find(Boolean) || {};
     slots = Object.fromEntries(Object.entries(prev).filter(([, pid]) => {
-      const p = S.players.get(pid); return p && teamAlive(p.team, round);
+      const p = S.players.get(pid); return p && teamAlive(p.team, round) && !started(p.team, round);
     }));
   }
   return (S.draft[round] = { ...slots });
@@ -296,35 +376,39 @@ function viewLineup() {
     return `${seasonBanner()}<div class="card">
       <h1>Join the pool</h1>
       <p class="muted">Pick a team name. You can change it later.</p>
-      ${msgHtml()}
       <div class="row"><input id="teamName" maxlength="40" placeholder="Team name" value="${esc(S.newTeamName)}" />
       <button class="primary" data-act="join">Join</button></div></div>`;
   }
   const round = S.draftRound || currentRound();
-  const locked = isLocked(round), lock = lockOf(round);
-  const lu = S.lineups.get(me) || {};
-  const saved = lu[round]?.slots;
-  const draft = locked ? (saved || {}) : draftFor(round);
+  const lu = lineupsOf(me);
+  const saved = lu[round]?.slots || {};
+  const draft = draftFor(round);
   const preview = { ...lu, [round]: { slots: draft } };
   const used = new Set(Object.values(draft).filter(Boolean));
   const ri = ROUNDS.indexOf(round);
-  const players = [...S.players.values()].filter((p) => teamAlive(p.team, round))
+  const available = [...S.players.values()].filter((p) => teamAlive(p.team, round) && !started(p.team, round))
     .sort((a, b) => a.team.localeCompare(b.team) || a.name.localeCompare(b.name));
+  const allLocked = roundAllStarted(round) && roundTeams(round).length > 0;
 
   const slotRows = SLOTS.map((slot) => {
     const pid = draft[slot];
+    const p = pid && S.players.get(pid);
     const m = pid ? multiplierFor(preview, slot, ri) : 0;
-    if (locked) {
-      const p = S.players.get(pid);
-      return `<div class="slot"><b>${slot}</b><span>${p ? `${esc(p.name)} <span class="muted small">${esc(p.team)}</span>` : '<span class="muted">—</span>'}</span><span class="mult">${m ? `×${m}` : ''}</span></div>`;
+    const lockedSlot = p && saved[slot] === pid && started(p.team, round);
+    if (lockedSlot || (allLocked && !pid)) {
+      return `<div class="slot"><b>${slot}</b><span>${p ? `🔒 ${esc(p.name)} <span class="muted small">${esc(p.team)} · kicked off</span>` : '<span class="muted">— (all games started)</span>'}</span><span class="mult">${multBadge(m)}</span></div>`;
     }
-    const opts = players.filter((p) => SLOT_POSITIONS[slot].includes(p.pos) && (p.id === pid || !used.has(p.id)))
-      .map((p) => `<option value="${esc(p.id)}" ${p.id === pid ? 'selected' : ''}>${esc(p.name)} (${esc(p.pos)}, ${esc(p.team)})</option>`).join('');
+    const opts = available.filter((x) => SLOT_POSITIONS[slot].includes(x.pos) && (x.id === pid || !used.has(x.id)))
+      .map((x) => {
+        const k = kickoff(x.team, round);
+        return `<option value="${esc(x.id)}" ${x.id === pid ? 'selected' : ''}>${esc(x.name)} (${esc(x.pos)}, ${esc(x.team)}${k ? ` · ${esc(whenShort(k))}` : ''})</option>`;
+      }).join('');
     return `<div class="slot"><b>${slot}</b>
       <select data-slot="${slot}"><option value="">— pick ${SLOT_POSITIONS[slot].join('/')} —</option>${opts}</select>
-      <span class="mult" title="Multiplier">${m ? `×${m}` : ''}</span></div>`;
+      <span class="mult" title="Multiplier">${multBadge(m)}</span></div>`;
   }).join('');
-  const dirty = !locked && JSON.stringify(sortObj(draft)) !== JSON.stringify(sortObj(saved || {}));
+  const dirty = JSON.stringify(sortObj(draft)) !== JSON.stringify(sortObj(saved));
+  const hasSaved = Object.keys(saved).length > 0;
 
   return `${seasonBanner()}
     <div class="card">
@@ -332,28 +416,25 @@ function viewLineup() {
         <button data-act="rename" class="small">Rename</button><div class="spacer"></div>
         <a class="small" href="#/team/${esc(me)}">View scores →</a></div>
     </div>
-    <div class="tabs">${ROUNDS.map((r) => `<button data-round="${r}" class="${r === round ? 'on' : ''}">${ROUND_NAMES[r]}${isLocked(r) ? ' 🔒' : ''}</button>`).join('')}</div>
+    <div class="tabs">${ROUNDS.map((r) => `<button data-round="${r}" class="${r === round ? 'on' : ''}">${ROUND_NAMES[r]}</button>`).join('')}</div>
     <div class="card">
-      <div class="row"><h2 style="margin:0">${ROUND_NAMES[round]} lineup</h2><div class="spacer"></div>
-        ${locked ? '<span class="pill locked">Locked</span>' : lock ? `<span class="pill">Locks in ${until(lock)}</span>` : ''}</div>
-      ${!players.length ? '<p class="muted">The commissioner hasn\'t loaded players yet.</p>' : ''}
-      ${locked && !saved ? '<p class="muted">No lineup was submitted for this round.</p>' : ''}
-      ${msgHtml()}
+      <h2 style="margin:0">${ROUND_NAMES[round]} lineup</h2>
+      ${gamesStrip(round)}
+      ${!S.players.size ? '<p class="muted">The commissioner hasn\'t loaded players yet.</p>' : ''}
       <div style="margin-top:8px">${slotRows}</div>
-      ${locked ? '' : `<div class="row" style="margin-top:12px">
-        <span class="muted small">${used.size}/8 picked${saved ? '' : ' · not saved yet'}${dirty && saved ? ' · unsaved changes' : ''}</span>
+      ${allLocked ? '' : `<div class="row" style="margin-top:12px">
+        <span class="muted small">${used.size}/8 picked${hasSaved ? '' : ' · not saved yet'}${dirty && hasSaved ? ' · unsaved changes' : ''}</span>
         <div class="spacer"></div>
-        <button class="primary" data-act="save-lineup" ${dirty || !saved ? '' : 'disabled'}>Save lineup</button></div>
-      <p class="muted small">Keep a player from last round to raise his multiplier (×1 → ×4). Swapping him out resets it to ×1.</p>`}
+        <button class="primary" data-act="save-lineup" ${dirty ? '' : 'disabled'}>Save lineup</button></div>
+      <p class="muted small">Each player locks when his game kicks off — you can still change players whose games haven't started. Keep a player from last round to raise his multiplier (×1 → ×4).</p>`}
     </div>`;
 }
-const sortObj = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v).sort());
 
 function viewRules() {
   return `<div class="card">
     <h1>Rules</h1>
     <h2>Roster</h2><p>Each round: 1 QB, 2 RB, 2 WR, 2 TE, 1 Flex (RB/WR/TE).</p>
-    <h2>Lineup lock</h2><p>Lineups lock at the first kickoff of each round. Other teams' picks become visible then.</p>
+    <h2>Lineup lock</h2><p>Each player locks when his game kicks off. Until then you can swap him out. Other people's picks are revealed player by player as their games start.</p>
     <h2>Multiplier</h2><p>A player kept in your lineup in consecutive rounds earns ×1 in his first round, then ×2, ×3, ×4. Replace him and his multiplier resets to ×1.</p>
     <h2>Scoring</h2>
     <table><tbody>
@@ -371,12 +452,13 @@ function viewRules() {
 // ---------- admin ----------
 function viewAdmin() {
   if (!S.isAdmin) return `<div class="card">Admins only.</div>`;
-  const tabs = [['season', 'Season'], ['players', 'Players & teams'], ['stats', 'Stats'], ['entries', 'Entries']];
+  const tabs = [['season', 'Season'], ['players', 'Teams & players'], ['stats', 'Stats'], ['entries', 'Entries']];
   const body = { season: adminSeason, players: adminPlayers, stats: adminStats, entries: adminEntries }[S.adminTab]();
   return `<h1>Commissioner</h1>
     <div class="tabs">${tabs.map(([k, l]) => `<button data-admintab="${k}" class="${S.adminTab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    ${msgHtml()}${body}`;
+    ${body}`;
 }
+const adminRoundTabs = (round) => `<div class="tabs">${ROUNDS.map((r) => `<button data-adminround="${r}" class="${r === round ? 'on' : ''}">${ROUND_NAMES[r]}</button>`).join('')}</div>`;
 
 function adminSeason() {
   const s = S.season || {};
@@ -385,19 +467,23 @@ function adminSeason() {
     ${S.season ? '' : '<p class="msg err">Season document missing. Saving will create it.</p>'}
     <p><label><input type="checkbox" id="entryOpen" ${s.entryOpen ? 'checked' : ''}/> Signups open</label></p>
     <p><label>Current round <select id="currentRound">${ROUNDS.map((r) => `<option value="${r}" ${currentRound() === r ? 'selected' : ''}>${ROUND_NAMES[r]}</option>`).join('')}</select></label></p>
-    <h2>Lock times <span class="muted small">(first kickoff of each round, your local time)</span></h2>
-    ${ROUNDS.map((r) => `<p class="row"><span style="width:110px">${ROUND_NAMES[r]}</span><input type="datetime-local" id="lock-${r}" value="${toLocalInput(lockOf(r))}" /></p>`).join('')}
     <button class="primary" data-act="save-season">Save season</button>
+    <p class="muted small">Picks lock per player at his team's kickoff. Set kickoff times under <b>Teams &amp; players</b>.</p>
   </div>`;
 }
 
 function adminPlayers() {
-  const teams = [...new Set([...S.players.values()].map((p) => p.team))].sort();
+  const round = S.adminRound || currentRound();
+  const teams = allTeams();
   const list = [...S.players.values()].sort((a, b) => a.team.localeCompare(b.team) || a.pos.localeCompare(b.pos) || a.name.localeCompare(b.name));
-  return `<div class="card">
-    <h2>NFL teams</h2>
-    ${teams.length ? `<table><thead><tr><th>Team</th><th>Status</th></tr></thead><tbody>
-      ${teams.map((t) => `<tr><td>${esc(t)}</td><td><select data-elim="${esc(t)}">
+  return `${adminRoundTabs(round)}
+  <div class="card scroll">
+    <h2>${ROUND_NAMES[round]}: kickoff times &amp; results</h2>
+    <p class="muted small">Picks of a team's players lock and are revealed at that kickoff (your local time). Changes save right away.</p>
+    ${teams.length ? `<table><thead><tr><th>Team</th><th>Kickoff</th><th>Status</th></tr></thead><tbody>
+      ${teams.map((t) => `<tr><td><b>${esc(t)}</b></td>
+        <td><input type="datetime-local" data-kickoff="${esc(t)}" value="${toLocalInput(kickoff(t, round))}" /></td>
+        <td><select data-elim="${esc(t)}">
         <option value="">Alive</option>
         ${ROUNDS.map((r) => `<option value="${r}" ${S.nflTeams.get(t)?.eliminatedRound === r ? 'selected' : ''}>Lost in ${ROUND_NAMES[r]}</option>`).join('')}
       </select></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Teams appear once players are added.</p>'}
@@ -421,7 +507,7 @@ function adminStats() {
   const round = S.adminRound || currentRound();
   const list = [...S.players.values()].filter((p) => teamAlive(p.team, round))
     .sort((a, b) => a.team.localeCompare(b.team) || a.pos.localeCompare(b.pos) || a.name.localeCompare(b.name));
-  return `<div class="tabs">${ROUNDS.map((r) => `<button data-adminround="${r}" class="${r === round ? 'on' : ''}">${ROUND_NAMES[r]}</button>`).join('')}</div>
+  return `${adminRoundTabs(round)}
   <div class="card scroll stats">
     <p class="muted small">Each row saves when you leave a box. Everyone's standings update right away. Leave a row blank if the player hasn't played yet.</p>
     <table><thead><tr><th>Player</th>${STAT_FIELDS.map(([, l]) => `<th class="num">${l}</th>`).join('')}<th class="num">Pts</th></tr></thead><tbody>
@@ -442,8 +528,8 @@ function adminEntries() {
     <h2>Entries <span class="muted small">${list.length}</span></h2>
     <table><thead><tr><th>Team</th><th>Owner</th><th>${ROUND_NAMES[cr]} lineup</th></tr></thead><tbody>
     ${list.map((e) => {
-      const n = Object.values(S.lineups.get(e.id)?.[cr]?.slots || {}).filter(Boolean).length;
-      return `<tr><td><a href="#/team/${esc(e.id)}">${esc(e.teamName)}</a></td><td>${esc(e.ownerName || '')}</td>
+      const n = Object.values(lineupsOf(e.id)[cr]?.slots || {}).filter(Boolean).length;
+      return `<tr><td><a href="#/team/${esc(e.id)}">${esc(e.teamName)}</a>${e.test ? ' <span class="pill locked">test</span>' : ''}</td><td>${esc(e.ownerName || '')}</td>
         <td>${n === 8 ? '✅ Complete' : n ? `⚠️ ${n}/8` : '❌ Not submitted'}</td></tr>`;
     }).join('')}
     </tbody></table>
@@ -452,12 +538,38 @@ function adminEntries() {
 }
 
 // ---------- actions ----------
+// Save the draft as per-team buckets: only buckets of teams that haven't
+// kicked off are written or removed; started teams' picks stay as they are.
+async function saveLineup(round) {
+  const me = S.user.uid;
+  const draft = sortObj(S.draft[round] || {});
+  const want = {};
+  for (const [slot, pid] of Object.entries(draft)) {
+    const team = S.players.get(pid)?.team; if (!team) continue;
+    (want[team] ??= {})[slot] = pid;
+  }
+  const have = new Map([...(S.picks.get(me) || [])].filter(([id]) => id.startsWith(`${round}_`)));
+  const batch = writeBatch(db); let ops = 0;
+  const teams = new Set([...Object.keys(want), ...[...have.keys()].map((id) => id.split('_')[1])]);
+  for (const team of teams) {
+    const id = `${round}_${team}`, ref = doc(db, `${seasonPath}/entries/${me}/picks/${id}`);
+    const next = want[team], prev = have.get(id);
+    if (JSON.stringify(sortObj(next || {})) === JSON.stringify(sortObj(prev || {}))) continue;
+    if (started(team, round)) throw Object.assign(new Error(`${team} has already kicked off.`), { code: 'kicked-off' });
+    if (next) batch.set(ref, { slots: next, updatedAt: serverTimestamp() }); else batch.delete(ref);
+    ops++;
+  }
+  if (ops) await batch.commit();
+  return Object.keys(draft).length;
+}
+
 document.addEventListener('click', async (ev) => {
-  const t = ev.target.closest('[data-act],[data-round],[data-admintab],[data-adminround],[data-delplayer]');
+  const t = ev.target.closest('[data-act],[data-round],[data-boardround],[data-admintab],[data-adminround],[data-delplayer]');
   if (!t) return;
   const d = t.dataset;
   try {
     if (d.round) { S.draftRound = d.round; S.msg = null; render(); return; }
+    if (d.boardround) { S.boardRound = d.boardround; render(); return; }
     if (d.admintab) { S.adminTab = d.admintab; S.msg = null; redrawAdmin(); return; }
     if (d.adminround) { S.adminRound = d.adminround; redrawAdmin(); return; }
     if (d.delplayer) {
@@ -495,46 +607,38 @@ document.addEventListener('click', async (ev) => {
       }
       case 'save-lineup': {
         const round = S.draftRound || currentRound();
-        if (isLocked(round)) return flash('This round is locked.', false);
-        const slots = sortObj(S.draft[round] || {});
-        await setDoc(doc(db, `${seasonPath}/entries/${S.user.uid}/lineups/${round}`), { slots, updatedAt: serverTimestamp() });
-        flash(Object.keys(slots).length === 8 ? 'Lineup saved.' : `Saved ${Object.keys(slots).length}/8 — fill every slot before lock.`, Object.keys(slots).length === 8);
+        const n = await saveLineup(round);
+        flash(n === 8 ? 'Lineup saved.' : `Saved ${n}/8 — fill every slot before kickoff.`, n === 8);
         break;
       }
-      case 'save-season': {
-        const locks = {};
-        for (const r of ROUNDS) {
-          const v = document.getElementById(`lock-${r}`).value;
-          if (v) locks[r] = Timestamp.fromDate(new Date(v));
-        }
+      case 'save-season':
         await setDoc(doc(db, seasonPath), {
           name: `${SEASON_ID} NFL Playoff Challenge`,
           entryOpen: document.getElementById('entryOpen').checked,
           currentRound: document.getElementById('currentRound').value,
-          locks,
-        }, { merge: false });
-        S.msg = { text: 'Season saved.', ok: true }; redrawAdmin();
+        }, { merge: true });
+        flash('Season saved.');
         break;
-      }
       case 'add-players': {
         const lines = document.getElementById('bulk').value.split('\n').map((l) => l.trim()).filter(Boolean);
         const batch = writeBatch(db); const bad = []; let n = 0;
         for (const line of lines) {
           const [name, pos, team] = line.split(/\t|,/).map((x) => x?.trim());
           const P = pos?.toUpperCase(), T = team?.toUpperCase();
-          if (!name || !['QB', 'RB', 'WR', 'TE'].includes(P) || !T) { bad.push(line); continue; }
+          if (!name || !['QB', 'RB', 'WR', 'TE'].includes(P) || !/^[A-Z0-9]{2,4}$/.test(T || '')) { bad.push(line); continue; }
           batch.set(doc(db, `${seasonPath}/players/${slug(`${name}-${T}`)}`), { name, pos: P, team: T }); n++;
         }
         if (n) await batch.commit();
         S.bulk = bad.join('\n'); document.getElementById('bulk').value = S.bulk;
-        S.msg = { text: `Added ${n} player${n === 1 ? '' : 's'}.${bad.length ? ` Skipped ${bad.length} line(s): ${bad.slice(0, 3).join(' | ')}` : ''}`, ok: !bad.length };
-        redrawAdmin();
+        flash(`Added ${n} player${n === 1 ? '' : 's'}.${bad.length ? ` Skipped ${bad.length} line(s): ${bad.slice(0, 3).join(' | ')}` : ''}`, !bad.length);
         break;
       }
     }
   } catch (e) {
     console.error(e);
-    flash(e.code === 'permission-denied' ? 'Not allowed — the round may have locked.' : `Error: ${e.message}`, false);
+    flash(e.code === 'kicked-off' ? e.message
+      : e.code === 'permission-denied' ? 'Not allowed — a game may have kicked off. Reload and try again.'
+      : `Error: ${e.message}`, false);
   }
 });
 
@@ -551,8 +655,13 @@ document.addEventListener('change', async (ev) => {
       if (t.value) draft[t.dataset.slot] = t.value; else delete draft[t.dataset.slot];
       render();
     } else if (t.dataset.elim) {
-      await setDoc(doc(db, `${seasonPath}/nflTeams/${t.dataset.elim}`), { eliminatedRound: t.value || null });
+      await setDoc(doc(db, `${seasonPath}/nflTeams/${t.dataset.elim}`), { eliminatedRound: t.value || null }, { merge: true });
       flash(`${t.dataset.elim} updated.`);
+    } else if (t.dataset.kickoff) {
+      const round = S.adminRound || currentRound(), team = t.dataset.kickoff;
+      const value = t.value ? Timestamp.fromDate(new Date(t.value)) : deleteField();
+      await setDoc(doc(db, `${seasonPath}/nflTeams/${team}`), { kickoffs: { [round]: value } }, { merge: true });
+      flash(t.value ? `${team} kicks off ${when(new Date(t.value))}.` : `${team} kickoff cleared.`);
     } else if (t.dataset.stat) {
       const row = t.closest('[data-statrow]'), pid = row.dataset.statrow;
       const round = S.adminRound || currentRound();

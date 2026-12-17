@@ -14,10 +14,23 @@ service cloud.firestore {
     function validRound(r) {
       return r in ['wildcard', 'divisional', 'conference', 'superbowl'];
     }
-    // A round is locked once its lock time (set by admin) has passed.
-    function locked(sid, r) {
-      let locks = season(sid).get('locks', {});
-      return r in locks && request.time >= locks[r];
+    // A team's picks lock (and become visible to everyone) at that team's
+    // kickoff for the round: nflTeams/{TEAM}.kickoffs.{round}, set by admin.
+    function kickedOff(sid, round, team) {
+      let path = /databases/$(database)/documents/seasons/$(sid)/nflTeams/$(team);
+      return exists(path) && round in get(path).data.get('kickoffs', {})
+        && request.time >= get(path).data.kickoffs[round];
+    }
+    // Player ids end in "-<team>" (e.g. patrick-mahomes-kc), so a bucket can
+    // only hold that team's players.
+    function slotOk(slots, k, team) {
+      return !(k in slots) || (slots[k] is string && slots[k].matches('.+-' + team.lower()));
+    }
+    function slotsOk(slots, team) {
+      return slots.keys().hasOnly(['QB', 'RB1', 'RB2', 'WR1', 'WR2', 'TE1', 'TE2', 'FLEX'])
+        && slotOk(slots, 'QB', team) && slotOk(slots, 'RB1', team) && slotOk(slots, 'RB2', team)
+        && slotOk(slots, 'WR1', team) && slotOk(slots, 'WR2', team) && slotOk(slots, 'TE1', team)
+        && slotOk(slots, 'TE2', team) && slotOk(slots, 'FLEX', team);
     }
 
     // Admin list: managed in the Firebase console only.
@@ -62,19 +75,26 @@ service cloud.firestore {
           && request.resource.data.teamName.size() <= 40);
         allow delete: if isAdmin();
 
-        // Lineup per round. Doc id = round name.
-        // Others' picks stay hidden until that round locks.
-        match /lineups/{round} {
-          allow read: if signedIn() && validRound(round)
-            && (request.auth.uid == uid || isAdmin() || locked(sid, round));
-          allow write: if validRound(round) && (isAdmin() || (
-            signedIn() && request.auth.uid == uid
+        // Picks are stored per round per NFL team: doc id "<round>_<TEAM>",
+        // e.g. "wildcard_KC" = { slots: { QB: "patrick-mahomes-kc", TE1: ... } }.
+        // Each bucket locks and is revealed at that team's kickoff.
+        match /picks/{pickId} {
+          function round() { return pickId.split('_')[0]; }
+          function team() { return pickId.split('_')[1]; }
+          function owner() { return signedIn() && request.auth.uid == uid; }
+
+          allow list: if owner() || isAdmin();
+          allow get: if signedIn() && validRound(round())
+            && (owner() || isAdmin() || kickedOff(sid, round(), team()));
+          allow create, update: if validRound(round()) && (isAdmin() || (
+            owner()
             && exists(/databases/$(database)/documents/seasons/$(sid)/entries/$(uid))
-            && !locked(sid, round)
+            && !kickedOff(sid, round(), team())
             && request.resource.data.keys().hasOnly(['slots', 'updatedAt'])
-            && request.resource.data.slots.keys().hasOnly(
-                 ['QB', 'RB1', 'RB2', 'WR1', 'WR2', 'TE1', 'TE2', 'FLEX'])
+            && slotsOk(request.resource.data.slots, team())
           ));
+          allow delete: if validRound(round())
+            && (isAdmin() || (owner() && !kickedOff(sid, round(), team())));
         }
       }
     }

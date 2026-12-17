@@ -7,22 +7,22 @@ admins/{uid}                                  # exists = admin (add in console o
 
 seasons/{seasonId}                            # e.g. "2026-27"
   name, entryOpen: bool, currentRound
-  locks: { wildcard, divisional, conference, superbowl }   # Timestamps: first kickoff of each round
 
   players/{playerId}                          # player pool (spreadsheet "Data" A:C)
     name, pos: QB|RB|WR|TE, team: "KC"
 
   nflTeams/{abbr}                             # spreadsheet "Data" N:O (W/L)
     eliminatedRound: null | "wildcard" | ...
+    kickoffs: { wildcard, divisional, ... }   # Timestamps: this team's game start each round
 
   stats/{round}_{playerId}                    # one stat line per player per round
     passYds, rushYds, rec, recYds, td, turnovers
 
   entries/{uid}                               # one per participant (replaces Google Form)
-    teamName, ownerName, createdAt
+    teamName, ownerName, createdAt, test?: true
 
-    lineups/{round}                           # wildcard | divisional | conference | superbowl
-      slots: { QB, RB1, RB2, WR1, WR2, TE1, TE2, FLEX }   # playerIds
+    picks/{round}_{TEAM}                      # e.g. "divisional_KC": that team's players in the lineup
+      slots: { QB?, RB1?, ..., FLEX? }        # playerIds (ids end in "-<team>")
       updatedAt
 ```
 
@@ -33,12 +33,12 @@ seasons/{seasonId}                            # e.g. "2026-27"
 | Read anything | Any signed-in user |
 | Create own entry | Signed-in user, while `entryOpen` is true |
 | Rename own team | Owner |
-| Set own lineup | Owner, until that round's lock time |
-| See someone else's lineup | Everyone, after that round locks |
-| Players, stats, team results, lock times | Admin only |
+| Set / change a pick | Owner, until that player's team kicks off |
+| See someone else's pick | Everyone, once that player's team kicks off |
+| Players, stats, team results, kickoff times | Admin only |
 | Make someone admin | Firebase console only |
 
-Position-to-slot checks (e.g. a WR in the QB slot) are done in the app, not the rules.
+Rules also check that a bucket only holds its own team's players. Position-to-slot checks (e.g. a WR in the QB slot) are done in the app.
 
 ## Scoring (`src/scoring.js`)
 
@@ -48,3 +48,5 @@ Position-to-slot checks (e.g. a WR in the QB slot) are done in the app, not the 
 
 Standings are computed in the browser from `stats` + `lineups` (16 teams is tiny), so every
 stat the admin enters shows on everyone's screen within a second via Firestore listeners.
+
+Multiplier colors (board, team pages, My Lineup) match the old spreadsheet: ×1 gray, ×2 blue `#0F9ED5`, ×3 green `#4EA72E`, ×4 gold `#FFC000`.

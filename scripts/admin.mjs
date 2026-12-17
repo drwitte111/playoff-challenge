@@ -7,7 +7,9 @@
 //   node scripts/admin.mjs make-admin <name>           grant commissioner access
 //   node scripts/admin.mjs load-players <file.csv>     add players from "Name, POS, TEAM" lines
 //   node scripts/admin.mjs reset-season               delete players, stats, team results, entries and lineups
-//   node scripts/admin.mjs set-lock <round> <ISO time> e.g. set-lock wildcard 2027-01-09T21:30:00Z
+//   node scripts/admin.mjs set-kickoff <round> <TEAM> <ISO time>  e.g. set-kickoff wildcard KC 2027-01-09T21:30:00Z
+//   node scripts/admin.mjs seed-test                  fake teams, lineups, kickoffs and stats for trying the app
+//   node scripts/admin.mjs clear-test                 delete the fake teams (and their picks)
 import { readFileSync } from 'node:fs';
 import { initializeApp, applicationDefault } from 'firebase-admin/app';
 import { getFirestore, Timestamp, FieldValue } from 'firebase-admin/firestore';
@@ -61,13 +63,93 @@ if (cmd === 'init-season') {
     await db.recursiveDelete(ref);
     console.log(`Deleted ${c} (${n})`);
   }
-  await db.doc(`seasons/${SEASON}`).update({ locks: {}, currentRound: 'wildcard', entryOpen: true });
-  console.log('Season reset: no lock times, Wild Card round, signups open');
-} else if (cmd === 'set-lock') {
-  const [round, when] = args;
-  if (!ROUNDS.includes(round) || isNaN(Date.parse(when))) throw new Error('usage: set-lock <round> <ISO time>');
-  await db.doc(`seasons/${SEASON}`).update({ [`locks.${round}`]: Timestamp.fromDate(new Date(when)) });
-  console.log(`${round} locks at ${new Date(when).toISOString()}`);
+  await db.doc(`seasons/${SEASON}`).update({ locks: FieldValue.delete(), currentRound: 'wildcard', entryOpen: true });
+  console.log('Season reset: Wild Card round, signups open, no kickoffs or stats');
+} else if (cmd === 'set-kickoff') {
+  const [round, team, when] = args;
+  if (!ROUNDS.includes(round) || !team || isNaN(Date.parse(when))) throw new Error('usage: set-kickoff <round> <TEAM> <ISO time>');
+  await db.doc(`seasons/${SEASON}/nflTeams/${team.toUpperCase()}`).set({ kickoffs: { [round]: Timestamp.fromDate(new Date(when)) } }, { merge: true });
+  console.log(`${team.toUpperCase()} ${round} kickoff: ${new Date(when).toISOString()}`);
+} else if (cmd === 'seed-test') {
+  await seedTest();
+} else if (cmd === 'clear-test') {
+  const qs = await db.collection(`seasons/${SEASON}/entries`).where('test', '==', true).get();
+  for (const d of qs.docs) await db.recursiveDelete(d.ref);
+  console.log(`Deleted ${qs.size} test teams`);
 } else {
-  console.log('commands: init-season | load-players <csv> | reset-season | create-user <name> <pin> | reset-pin <name> <pin> | make-admin <name> | set-lock <round> <ISO time>');
+  console.log('commands: init-season | load-players <csv> | reset-season | seed-test | clear-test | set-kickoff <round> <TEAM> <ISO> | create-user <name> <pin> | reset-pin <name> <pin> | make-admin <name>');
+}
+
+// ---- test data ----
+// Wild Card: both games over, full stats. Divisional (current round): KC kicked
+// off 20 minutes ago with partial stats; PHI kicks off tomorrow, so PHI picks
+// are still hidden and editable.
+async function seedTest() {
+  const players = (await db.collection(`seasons/${SEASON}/players`).get()).docs.map((d) => ({ id: d.id, ...d.data() }));
+  if (players.length < 12) throw new Error('Load players first (load-players).');
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const pickOne = (arr) => arr[Math.floor(rnd() * arr.length)];
+  const now = Date.now(), min = 60e3, ts = (ms) => Timestamp.fromMillis(ms);
+  const teams = [...new Set(players.map((p) => p.team))];
+  const kick = { wildcard: {}, divisional: {} };
+  teams.forEach((t, i) => {
+    kick.wildcard[t] = now - (26 * 60 + i * 180) * min;
+    kick.divisional[t] = i === 0 ? now - 20 * min : now + 24 * 60 * min + i * 180 * min;
+  });
+  for (const t of teams) {
+    await db.doc(`seasons/${SEASON}/nflTeams/${t}`).set({ eliminatedRound: null,
+      kickoffs: { wildcard: ts(kick.wildcard[t]), divisional: ts(kick.divisional[t]) } }, { merge: true });
+  }
+  await db.doc(`seasons/${SEASON}`).set({ currentRound: 'divisional', entryOpen: true }, { merge: true });
+
+  // Stat lines by position
+  const line = (pos, scale = 1) => {
+    const r = (a, b) => Math.round((a + rnd() * (b - a)) * scale);
+    if (pos === 'QB') return { passYds: r(170, 360), rushYds: r(0, 45), rec: 0, recYds: 0, td: r(0, 4), turnovers: r(0, 2) };
+    if (pos === 'RB') return { passYds: 0, rushYds: r(15, 125), rec: r(0, 5), recYds: r(0, 45), td: r(0, 2), turnovers: rnd() < 0.15 ? 1 : 0 };
+    return { passYds: 0, rushYds: 0, rec: r(1, 9), recYds: r(10, 115), td: rnd() < 0.35 ? 1 : 0, turnovers: 0 };
+  };
+  let batch = db.batch();
+  for (const p of players) {
+    batch.set(db.doc(`seasons/${SEASON}/stats/wildcard_${p.id}`), { pid: p.id, round: 'wildcard', ...line(p.pos) });
+    if (p.team === teams[0]) batch.set(db.doc(`seasons/${SEASON}/stats/divisional_${p.id}`), { pid: p.id, round: 'divisional', ...line(p.pos, 0.5) });
+  }
+  await batch.commit();
+
+  const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'] };
+  const lineup = (keep = {}) => {
+    const used = new Set(Object.values(keep)); const out = { ...keep };
+    for (const [slot, pos] of Object.entries(SLOTS)) {
+      if (out[slot]) continue;
+      const p = pickOne(players.filter((x) => pos.includes(x.pos) && !used.has(x.id)));
+      out[slot] = p.id; used.add(p.id);
+    }
+    return out;
+  };
+  const buckets = (round, slots) => {
+    const by = {};
+    for (const [slot, pid] of Object.entries(slots)) {
+      const t = players.find((p) => p.id === pid).team;
+      (by[`${round}_${t}`] ??= {})[slot] = pid;
+    }
+    return by;
+  };
+  const fake = [['Red Zone Rebels', 'Test Alex'], ['Hail Mary Hustlers', 'Test Blake'], ['Fourth & Long', 'Test Casey'],
+    ['Pick Six Pack', 'Test Drew'], ['Blitz Brigade', 'Test Emery'], ['Two-Point Tuesdays', 'Test Finley'],
+    ['Audible Antics', 'Test Gray'], ['Sack Lunch', 'Test Harper']];
+  batch = db.batch();
+  for (const [teamName, ownerName] of fake) {
+    const uid = `test-${teamName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+    const ref = db.doc(`seasons/${SEASON}/entries/${uid}`);
+    batch.set(ref, { teamName, ownerName, test: true, createdAt: FieldValue.serverTimestamp() });
+    const wc = lineup();
+    const keep = Object.fromEntries(Object.entries(wc).filter(() => rnd() < 0.55)); // kept players earn x2
+    const div = lineup(keep);
+    for (const [id, slots] of Object.entries({ ...buckets('wildcard', wc), ...buckets('divisional', div) })) {
+      batch.set(ref.collection('picks').doc(id), { slots, updatedAt: FieldValue.serverTimestamp() });
+    }
+  }
+  await batch.commit();
+  console.log(`Seeded ${fake.length} test teams. Current round: Divisional. ${teams[0]} kicked off 20 min ago; others kick off tomorrow.`);
 }
