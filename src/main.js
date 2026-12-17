@@ -10,6 +10,7 @@ import {
   deleteField, disableNetwork, enableNetwork,
 } from 'firebase/firestore';
 import { ROUNDS, SLOTS, SLOT_POSITIONS, basePoints, multiplierFor } from './scoring.js';
+import { syncOnce } from './espn.js';
 
 const ROUND_NAMES = { wildcard: 'Wild Card', divisional: 'Divisional', conference: 'Conference', superbowl: 'Super Bowl' };
 const STAT_FIELDS = [
@@ -30,6 +31,7 @@ const S = {
   draft: {}, // round -> slots being edited
   draftRound: null, boardRound: null, newTeamName: '', msg: null, signupMode: false,
   adminTab: 'season', adminRound: null, bulk: '',
+  liveSync: localStorage.getItem('liveSync') === '1', syncing: false, syncInfo: null, // ESPN stat sync (commissioner)
 };
 let dataUnsubs = [];
 const pickListeners = new Map(); // uid -> unsub (own picks, or everyone's for admins)
@@ -115,7 +117,10 @@ function subscribeData() {
   coll('players', S.players, syncPicks); coll('stats', S.stats);
   coll('nflTeams', S.nflTeams, () => { scheduleKickoffTimers(); syncPicks(); });
   coll('entries', S.entries, syncPicks);
-  dataUnsubs.push(onSnapshot(doc(db, `admins/${S.user.uid}`), (d) => { S.isAdmin = d.exists(); syncPicks(); render(); }, () => {}));
+  dataUnsubs.push(onSnapshot(doc(db, `admins/${S.user.uid}`), (d) => {
+    S.isAdmin = d.exists(); syncPicks(); render();
+    if (S.isAdmin && S.liveSync) setTimeout(() => syncEspn(), 3000);
+  }, () => {}));
 }
 
 function listenPicks(uid) {
@@ -175,6 +180,32 @@ function clearData() {
   Object.assign(S, { season: null, isAdmin: false, draft: {}, draftRound: null });
   [S.players, S.nflTeams, S.stats, S.entries, S.picks].forEach((m) => m.clear());
 }
+
+// ---------- ESPN live sync (commissioner's open app) ----------
+// Every minute: fill this week's kickoff times and pull box-score stats for
+// games that have started. Anyone's app shows the new stats instantly.
+async function syncEspn(manual = false) {
+  if (!S.isAdmin || S.syncing || !S.players.size) return;
+  S.syncing = true; render();
+  try {
+    const r = await syncOnce({
+      currentRound: currentRound(),
+      players: [...S.players.values()],
+      kickoffMs: (team, round) => kickoff(team, round)?.getTime() ?? null,
+      stats: S.stats,
+      writeKickoff: (team, round, date) => setDoc(doc(db, `${seasonPath}/nflTeams/${team}`),
+        { kickoffs: { [round]: Timestamp.fromDate(date) } }, { merge: true }),
+      writeStat: (id, data) => setDoc(doc(db, `${seasonPath}/stats/${id}`), { ...data, updatedAt: serverTimestamp() }),
+    });
+    S.syncInfo = { at: new Date(), ok: true, ...r };
+    if (manual) flash(r.round ? `Synced: ${r.stats} stat line(s), ${r.kickoffs} kickoff(s) updated.` : 'No playoff games this week.');
+  } catch (e) {
+    console.error(e);
+    S.syncInfo = { at: new Date(), ok: false, error: e.message };
+    if (manual) flash(`Sync failed: ${e.message}`, false);
+  } finally { S.syncing = false; render(); }
+}
+setInterval(() => { if (S.liveSync) syncEspn(); }, 60000);
 
 // ---------- routing ----------
 function route() {
@@ -540,13 +571,25 @@ function adminStats() {
   const round = S.adminRound || currentRound();
   const list = [...S.players.values()].filter((p) => teamAlive(p.team, round))
     .sort((a, b) => a.team.localeCompare(b.team) || a.pos.localeCompare(b.pos) || a.name.localeCompare(b.name));
-  return `${adminRoundTabs(round)}
+  const si = S.syncInfo;
+  const games = si?.games?.length ? `<div class="small muted">${si.games.map((g) => `${esc(g.name)} · ${g.state === 'pre' ? esc(whenShort(g.date)) : esc(g.detail)}`).join(' &nbsp;|&nbsp; ')}</div>` : '';
+  return `<div class="card">
+    <h2>Live stats from ESPN</h2>
+    <p><label><input type="checkbox" id="liveSync" ${S.liveSync ? 'checked' : ''}/> <b>Live sync</b> — every minute while this app is open on your device</label></p>
+    <p class="small">${S.syncing ? 'Syncing…' : si ? (si.ok
+      ? `Last sync ${esc(si.at.toLocaleTimeString())} · ${si.round ? `${ROUND_NAMES[si.round]}${si.postseason ? '' : ` (using NFL week ${si.week})`} · ${si.stats} stat line(s) and ${si.kickoffs} kickoff(s) updated` : 'no playoff games this week'}`
+      : `<span class="msg err">Last sync failed: ${esc(si.error)}</span>`) : 'Not synced yet.'}
+      <button class="small" data-act="sync-now" ${S.syncing ? 'disabled' : ''}>Sync now</button></p>
+    ${games}
+    <p class="muted small">Sync also sets each team's kickoff time (when picks lock) from ESPN's schedule. A row you type by hand (✎) is kept and never overwritten; clear every box in that row to hand it back to ESPN.</p>
+  </div>
+  ${adminRoundTabs(round)}
   <div class="card scroll stats">
     <p class="muted small">Each row saves when you leave a box. Everyone's standings update right away. Leave a row blank if the player hasn't played yet.</p>
     <table><thead><tr><th>Player</th>${STAT_FIELDS.map(([, l]) => `<th class="num">${l}</th>`).join('')}<th class="num">Pts</th></tr></thead><tbody>
     ${list.map((p) => {
       const st = S.stats.get(`${round}_${p.id}`);
-      return `<tr data-statrow="${esc(p.id)}"><td>${esc(p.name)} <span class="muted small">${esc(p.pos)} · ${esc(p.team)}</span></td>
+      return `<tr data-statrow="${esc(p.id)}"><td>${esc(p.name)} <span class="muted small">${esc(p.pos)} · ${esc(p.team)}${st?.manual ? ' · ✎' : ''}</span></td>
         ${STAT_FIELDS.map(([f]) => `<td class="num"><input type="number" inputmode="numeric" data-stat="${f}" value="${st?.[f] ?? ''}" /></td>`).join('')}
         <td class="num" data-pts>${st ? fmt(basePoints(st)) : ''}</td></tr>`;
     }).join('')}
@@ -647,6 +690,7 @@ document.addEventListener('click', async (ev) => {
         flash(n === 8 ? 'Lineup saved.' : `Saved ${n}/8 — fill every slot before kickoff.`, n === 8);
         break;
       }
+      case 'sync-now': await syncEspn(true); break;
       case 'save-season':
         await setDoc(doc(db, seasonPath), {
           name: `${SEASON_ID} NFL Playoff Challenge`,
@@ -691,6 +735,9 @@ document.addEventListener('change', async (ev) => {
       if (t.value) draft[t.dataset.slot] = t.value; else delete draft[t.dataset.slot];
       S.draft[round] = draft;
       render();
+    } else if (t.id === 'liveSync') {
+      S.liveSync = t.checked; localStorage.setItem('liveSync', t.checked ? '1' : '0');
+      if (t.checked) syncEspn(true); else render();
     } else if (t.dataset.elim) {
       await setDoc(doc(db, `${seasonPath}/nflTeams/${t.dataset.elim}`), { eliminatedRound: t.value || null }, { merge: true });
       flash(`${t.dataset.elim} updated.`);
@@ -702,7 +749,7 @@ document.addEventListener('change', async (ev) => {
     } else if (t.dataset.stat) {
       const row = t.closest('[data-statrow]'), pid = row.dataset.statrow;
       const round = S.adminRound || currentRound();
-      const data = { pid, round };
+      const data = { pid, round, manual: true };
       let any = false;
       row.querySelectorAll('[data-stat]').forEach((inp) => {
         const v = inp.value === '' ? 0 : Number(inp.value);

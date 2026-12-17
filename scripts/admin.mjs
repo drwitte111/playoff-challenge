@@ -13,11 +13,15 @@
 //   node scripts/admin.mjs prep-sim <players.csv>     fresh start for a sim: drop players/stats/kickoffs/test teams and
 //                                                    everyone's picks (keeps real entries), load players, Wild Card round,
 //                                                    8 fake teams with Wild Card lineups (no kickoffs or stats yet)
+//   node scripts/admin.mjs sync-espn [--watch]        pull kickoff times and box-score stats from ESPN (once, or every minute)
+//   node scripts/admin.mjs add-team <TEAM>            add a team's QB/RB/WR/TE from its ESPN roster
+//   node scripts/admin.mjs reseed-test [TEAM,TEAM]    replace the fake teams; each gets 2+ players from the listed teams
 import { readFileSync } from 'node:fs';
 import { initializeApp, applicationDefault } from 'firebase-admin/app';
 import { getFirestore, Timestamp, FieldValue } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 import { nameToEmail, normalizeName, pinToPassword, validPin } from '../src/names.js';
+import { syncOnce, playerSlug } from '../src/espn.js';
 
 const PROJECT = process.env.FIREBASE_PROJECT || 'playoff-challenge-edb89';
 const SEASON = process.env.SEASON_ID || '2026-27';
@@ -93,12 +97,38 @@ if (cmd === 'init-season') {
   await db.doc(`seasons/${SEASON}`).set({ currentRound: 'wildcard', entryOpen: true, locks: FieldValue.delete() }, { merge: true });
   console.log(`Loaded ${rows.length} players; round set to Wild Card`);
   await seedSimTeams(args[1] ? args[1].split(',') : []);
+} else if (cmd === 'sync-espn') {
+  const watch = args.includes('--watch');
+  do {
+    try { await syncEspn(); } catch (e) { console.error(new Date().toISOString(), e.message); }
+    if (watch) await new Promise((r) => setTimeout(r, 60000));
+  } while (watch);
+} else if (cmd === 'add-team') {
+  const T = (args[0] || '').toUpperCase();
+  const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/${T}/roster`);
+  if (!r.ok) throw new Error(`ESPN roster ${r.status} for ${T}`);
+  const POS = { QB: 'QB', RB: 'RB', FB: 'RB', WR: 'WR', TE: 'TE' };
+  const batch = db.batch(); let n = 0;
+  for (const g of (await r.json()).athletes || []) {
+    if (g.position !== 'offense') continue;
+    for (const a of g.items) {
+      const pos = POS[a.position?.abbreviation];
+      if (!pos || (a.status?.type && a.status.type !== 'active')) continue;
+      batch.set(db.doc(`seasons/${SEASON}/players/${playerSlug(`${a.displayName}-${T}`)}`), { name: a.displayName, pos, team: T }); n++;
+    }
+  }
+  await batch.commit();
+  console.log(`Added ${n} ${T} players`);
+} else if (cmd === 'reseed-test') {
+  const qs = await db.collection(`seasons/${SEASON}/entries`).where('test', '==', true).get();
+  for (const d of qs.docs) await db.recursiveDelete(d.ref);
+  await seedSimTeams([], args[0] ? args[0].toUpperCase().split(',') : []);
 } else if (cmd === 'clear-test') {
   const qs = await db.collection(`seasons/${SEASON}/entries`).where('test', '==', true).get();
   for (const d of qs.docs) await db.recursiveDelete(d.ref);
   console.log(`Deleted ${qs.size} test teams`);
 } else {
-  console.log('commands: init-season | load-players <csv> | reset-season | seed-test | clear-test | set-kickoff <round> <TEAM> <ISO> | create-user <name> <pin> | reset-pin <name> <pin> | make-admin <name>');
+  console.log('commands: sync-espn [--watch] | add-team <TEAM> | reseed-test [TEAMS] | prep-sim <csv> | init-season | load-players <csv> | reset-season | seed-test | clear-test | set-kickoff <round> <TEAM> <ISO> | create-user <name> <pin> | reset-pin <name> <pin> | make-admin <name>');
 }
 
 // ---- test data ----
@@ -178,7 +208,7 @@ async function seedTest() {
 // 8 fake teams with Wild Card lineups. Players come from starters-ish picks:
 // random, but QBs weighted to the first two listed per team is not knowable,
 // so any rostered player can be chosen. Bye teams (passed in) are skipped.
-async function seedSimTeams(byeTeams) {
+async function seedSimTeams(byeTeams, focusTeams = []) {
   const players = (await db.collection(`seasons/${SEASON}/players`).get()).docs.map((d) => ({ id: d.id, ...d.data() }))
     .filter((p) => !byeTeams.includes(p.team));
   let seed = 11;
@@ -193,8 +223,12 @@ async function seedSimTeams(byeTeams) {
     const ref = db.doc(`seasons/${SEASON}/entries/${uid}`);
     batch.set(ref, { teamName, ownerName, test: true, createdAt: FieldValue.serverTimestamp() });
     const used = new Set(); const by = {};
+    // The first slots in a random order come from the focus teams (e.g. tonight's game).
+    const order = Object.keys(SLOTS).sort(() => rnd() - 0.5);
+    const focusSlots = new Set(focusTeams.length ? order.slice(0, 2 + Math.floor(rnd() * 2)) : []);
     for (const [slot, pos] of Object.entries(SLOTS)) {
-      const pool = players.filter((x) => pos.includes(x.pos) && !used.has(x.id));
+      const ok = (x) => pos.includes(x.pos) && !used.has(x.id) && (!focusSlots.has(slot) || focusTeams.includes(x.team));
+      const pool = players.filter(ok);
       const p = pool[Math.floor(rnd() * pool.length)];
       used.add(p.id); (by[`wildcard_${p.team}`] ??= {})[slot] = p.id;
     }
@@ -202,4 +236,19 @@ async function seedSimTeams(byeTeams) {
   }
   await batch.commit();
   console.log(`Seeded ${fake.length} test teams with Wild Card lineups${byeTeams.length ? ` (no players from bye teams ${byeTeams.join(', ')})` : ''}`);
+}
+
+async function syncEspn() {
+  const season = (await db.doc(`seasons/${SEASON}`).get()).data() || {};
+  const players = (await db.collection(`seasons/${SEASON}/players`).get()).docs.map((d) => ({ id: d.id, ...d.data() }));
+  const teams = new Map((await db.collection(`seasons/${SEASON}/nflTeams`).get()).docs.map((d) => [d.id, d.data()]));
+  const stats = new Map((await db.collection(`seasons/${SEASON}/stats`).get()).docs.map((d) => [d.id, d.data()]));
+  const r = await syncOnce({
+    currentRound: season.currentRound || 'wildcard', players, stats,
+    kickoffMs: (t, round) => teams.get(t)?.kickoffs?.[round]?.toMillis?.() ?? null,
+    writeKickoff: (t, round, date) => db.doc(`seasons/${SEASON}/nflTeams/${t}`).set({ kickoffs: { [round]: Timestamp.fromDate(date) } }, { merge: true }),
+    writeStat: (id, data) => db.doc(`seasons/${SEASON}/stats/${id}`).set({ ...data, updatedAt: FieldValue.serverTimestamp() }),
+  });
+  console.log(`${new Date().toISOString()} round=${r.round} (week ${r.week}${r.postseason ? ', postseason' : ''}) games=${r.games.length} kickoffs=${r.kickoffs} stats=${r.stats}`
+    + r.games.filter((g) => g.state !== 'pre').map((g) => `\n  ${g.name}: ${g.detail}`).join(''));
 }

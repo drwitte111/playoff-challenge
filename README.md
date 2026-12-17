@@ -10,7 +10,7 @@ Replaces the Google Form + spreadsheet workflow.
 - **Commissioner (Admin tab):**
   - *Season*: open/close signups, set current round
   - *Teams & players*: kickoff time per team per round, mark NFL teams eliminated, paste the player pool (`Name, POS, TEAM` per line)
-  - *Stats*: type each player's stat line; standings update for everyone instantly
+  - *Stats*: **Live sync** pulls box-score stats and kickoff times from ESPN every minute while the commissioner has the app open (`src/espn.js`). Any row can be typed by hand instead; hand-typed rows are never overwritten. Standings update for everyone instantly
   - *Entries*: see who hasn't submitted a lineup
 
 ## Tech
@@ -29,6 +29,11 @@ npm run admin -- reset-season              # wipe players, stats, kickoffs, entr
 npm run admin -- seed-test                 # 8 fake teams with picks, kickoffs and stats
 npm run admin -- clear-test                # delete just the fake teams
 npm run admin -- prep-sim data/players-2026-sim.csv BUF,SF   # fresh sim: new pool + 8 fake Wild Card teams (keeps real entries)
+npm run admin -- sync-espn [--watch]       # pull kickoffs + stats from ESPN once (or every minute)
+npm run admin -- add-team LAC              # add a team's QB/RB/WR/TE from its ESPN roster
+npm run admin -- reseed-test SF,LAC        # replace the fake teams; each gets 2-3 players from those teams
 ```
 
-`data/players-2026-sim.csv`: QB/RB/WR/TE on the active rosters of the 14 teams in playoff position on Dec 17, 2026 (ESPN standings & rosters).
+`data/players-2026-sim.csv`: QB/RB/WR/TE on the active rosters of the 14 teams in playoff position on Dec 17, 2026 (ESPN standings & rosters), plus LAC for the Dec 17 Thursday-night test.
+
+ESPN sync and rounds: during the playoffs, ESPN's postseason week sets the round (Wild Card, Divisional, Conference, Super Bowl). Before that, the current week stands in for the season's current round, so a regular-season week can be used as a test. Passing TDs count 6 like every TD (`PASSING_TDS_COUNT` in `src/espn.js`). Node's fetch behind a proxy needs `NODE_USE_ENV_PROXY=1`.
