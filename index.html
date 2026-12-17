@@ -13,6 +13,10 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Playoffs" />
+  <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
+  <link rel="preconnect" href="https://securetoken.googleapis.com" crossorigin />
+  <link rel="preconnect" href="https://identitytoolkit.googleapis.com" crossorigin />
+  <style>html,body{background:#070b16;color:#eef2fb;margin:0}</style>
 </head>
 <body>
   <header class="top">
@@ -20,7 +24,7 @@
     <nav id="nav"></nav>
     <div id="user"></div>
   </header>
-  <main id="app"><p class="muted">Loading…</p></main>
+  <main id="app"><div class="splash"><div class="splash-ball">🏈</div><div class="splash-text">Loading…</div></div></main>
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>

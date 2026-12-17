@@ -22,8 +22,9 @@ async function getJson(url) {
 // This week's games. `round` is the playoff round for postseason weeks, or
 // `fallbackRound` (the season's current round) otherwise, so a regular-season
 // week can stand in for a round when testing.
-export async function fetchWeek(fallbackRound) {
-  const d = await getJson(`${BASE}/scoreboard`);
+// Pass `week` (regular season) to read a past week instead of the current one.
+export async function fetchWeek(fallbackRound, week = null) {
+  const d = await getJson(week ? `${BASE}/scoreboard?seasontype=2&week=${week}` : `${BASE}/scoreboard`);
   const post = d.season?.type === 3;
   const round = post ? POSTSEASON_WEEKS[d.week?.number] || null : fallbackRound;
   const games = (d.events || []).map((e) => ({
@@ -99,8 +100,8 @@ const FIELDS = ['passYds', 'rushYds', 'rec', 'recYds', 'td', 'turnovers'];
 // (manual: true) are never overwritten.
 //   players: [{id, name, team}]   kickoffMs(team, round) -> ms | null
 //   stats: Map(`${round}_${pid}` -> doc)
-export async function syncOnce({ currentRound, players, kickoffMs, stats, writeKickoff, writeStat }) {
-  const week = await fetchWeek(currentRound);
+export async function syncOnce({ currentRound, players, kickoffMs, stats, writeKickoff, writeStat, weekNumber = null }) {
+  const week = await fetchWeek(currentRound, weekNumber);
   const res = { round: week.round, week: week.week, postseason: week.postseason, kickoffs: 0, stats: 0, games: [] };
   if (!week.round) return res;
   const poolTeams = new Set(players.map((p) => p.team));

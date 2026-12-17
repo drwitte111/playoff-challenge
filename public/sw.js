@@ -1,7 +1,7 @@
 // Makes the site installable and opens fast. Pages always come from the
 // network when online (so updates show right away); built files, which have
 // unique names, are cached. Firebase and ESPN requests are never touched.
-const CACHE = 'playoffs-v1';
+const CACHE = 'playoffs-v2';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (k !== CACHE) await caches.delete(k);

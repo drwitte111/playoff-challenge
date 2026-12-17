@@ -14,6 +14,9 @@
 //                                                    everyone's picks (keeps real entries), load players, Wild Card round,
 //                                                    8 fake teams with Wild Card lineups (no kickoffs or stats yet)
 //   node scripts/admin.mjs sync-espn [--watch]        pull kickoff times and box-score stats from ESPN (once, or every minute)
+//   node scripts/admin.mjs sync-espn --week 14 --round wildcard   replay a past regular-season week as a round (sims)
+//   node scripts/admin.mjs sim-next-round [TEAM,TEAM] move the sim to the next round: fake teams keep ~half their
+//                                                    players (x2) and get 2-3 from the listed teams
 //   node scripts/admin.mjs add-team <TEAM>            add a team's QB/RB/WR/TE from its ESPN roster
 //   node scripts/admin.mjs reseed-test [TEAM,TEAM]    replace the fake teams; each gets 2+ players from the listed teams
 import { readFileSync } from 'node:fs';
@@ -99,8 +102,9 @@ if (cmd === 'init-season') {
   await seedSimTeams(args[1] ? args[1].split(',') : []);
 } else if (cmd === 'sync-espn') {
   const watch = args.includes('--watch');
+  const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : null; };
   do {
-    try { await syncEspn(); } catch (e) { console.error(new Date().toISOString(), e.message); }
+    try { await syncEspn(opt('--week'), opt('--round')); } catch (e) { console.error(new Date().toISOString(), e.message); }
     if (watch) await new Promise((r) => setTimeout(r, 60000));
   } while (watch);
 } else if (cmd === 'add-team') {
@@ -123,6 +127,8 @@ if (cmd === 'init-season') {
   const qs = await db.collection(`seasons/${SEASON}/entries`).where('test', '==', true).get();
   for (const d of qs.docs) await db.recursiveDelete(d.ref);
   await seedSimTeams([], args[0] ? args[0].toUpperCase().split(',') : []);
+} else if (cmd === 'sim-next-round') {
+  await simNextRound(args[0] ? args[0].toUpperCase().split(',') : []);
 } else if (cmd === 'clear-test') {
   const qs = await db.collection(`seasons/${SEASON}/entries`).where('test', '==', true).get();
   for (const d of qs.docs) await db.recursiveDelete(d.ref);
@@ -238,17 +244,54 @@ async function seedSimTeams(byeTeams, focusTeams = []) {
   console.log(`Seeded ${fake.length} test teams with Wild Card lineups${byeTeams.length ? ` (no players from bye teams ${byeTeams.join(', ')})` : ''}`);
 }
 
-async function syncEspn() {
+async function syncEspn(weekNumber = null, roundOverride = null) {
+  if (roundOverride && !ROUNDS.includes(roundOverride)) throw new Error(`unknown round ${roundOverride}`);
   const season = (await db.doc(`seasons/${SEASON}`).get()).data() || {};
   const players = (await db.collection(`seasons/${SEASON}/players`).get()).docs.map((d) => ({ id: d.id, ...d.data() }));
   const teams = new Map((await db.collection(`seasons/${SEASON}/nflTeams`).get()).docs.map((d) => [d.id, d.data()]));
   const stats = new Map((await db.collection(`seasons/${SEASON}/stats`).get()).docs.map((d) => [d.id, d.data()]));
   const r = await syncOnce({
-    currentRound: season.currentRound || 'wildcard', players, stats,
+    currentRound: roundOverride || season.currentRound || 'wildcard', players, stats, weekNumber: weekNumber ? Number(weekNumber) : null,
     kickoffMs: (t, round) => teams.get(t)?.kickoffs?.[round]?.toMillis?.() ?? null,
     writeKickoff: (t, round, date) => db.doc(`seasons/${SEASON}/nflTeams/${t}`).set({ kickoffs: { [round]: Timestamp.fromDate(date) } }, { merge: true }),
     writeStat: (id, data) => db.doc(`seasons/${SEASON}/stats/${id}`).set({ ...data, updatedAt: FieldValue.serverTimestamp() }),
   });
   console.log(`${new Date().toISOString()} round=${r.round} (week ${r.week}${r.postseason ? ', postseason' : ''}) games=${r.games.length} kickoffs=${r.kickoffs} stats=${r.stats}`
     + r.games.filter((g) => g.state !== 'pre').map((g) => `\n  ${g.name}: ${g.detail}`).join(''));
+}
+
+// Next round for the fake teams: keep about half of last round's players
+// (they earn the multiplier), fill the rest, 2-3 from the focus teams.
+async function simNextRound(focusTeams) {
+  const seasonRef = db.doc(`seasons/${SEASON}`);
+  const from = (await seasonRef.get()).data()?.currentRound || 'wildcard';
+  const to = ROUNDS[ROUNDS.indexOf(from) + 1];
+  if (!to) throw new Error('Already at the Super Bowl');
+  const players = (await db.collection(`seasons/${SEASON}/players`).get()).docs.map((d) => ({ id: d.id, ...d.data() }));
+  const byId = new Map(players.map((p) => [p.id, p]));
+  const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'] };
+  let seed = 23;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const tests = await db.collection(`seasons/${SEASON}/entries`).where('test', '==', true).get();
+  for (const e of tests.docs) {
+    const prev = {};
+    for (const d of (await e.ref.collection('picks').get()).docs) if (d.id.startsWith(`${from}_`)) Object.assign(prev, d.data().slots);
+    const out = {}, used = new Set();
+    for (const [slot, pid] of Object.entries(prev)) if (rnd() < 0.5 && byId.has(pid)) { out[slot] = pid; used.add(pid); }
+    let focusLeft = focusTeams.length ? 2 + Math.floor(rnd() * 2) - Object.values(out).filter((id) => focusTeams.includes(byId.get(id).team)).length : 0;
+    for (const [slot, pos] of Object.entries(SLOTS)) {
+      if (out[slot]) continue;
+      let pool = players.filter((x) => pos.includes(x.pos) && !used.has(x.id));
+      if (focusLeft > 0) { const f = pool.filter((x) => focusTeams.includes(x.team)); if (f.length) { pool = f; focusLeft--; } }
+      const p = pool[Math.floor(rnd() * pool.length)]; out[slot] = p.id; used.add(p.id);
+    }
+    const by = {};
+    for (const [slot, pid] of Object.entries(out)) (by[`${to}_${byId.get(pid).team}`] ??= {})[slot] = pid;
+    const b = db.batch();
+    for (const d of (await e.ref.collection('picks').get()).docs) if (d.id.startsWith(`${to}_`)) b.delete(d.ref);
+    for (const [id, slots] of Object.entries(by)) b.set(e.ref.collection('picks').doc(id), { slots, updatedAt: FieldValue.serverTimestamp() });
+    await b.commit();
+  }
+  await seasonRef.set({ currentRound: to }, { merge: true });
+  console.log(`Sim moved from ${from} to ${to}: ${tests.size} fake teams got ${to} lineups`);
 }

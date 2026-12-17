@@ -1,6 +1,8 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, connectAuthEmulator } from 'firebase/auth';
-import { getFirestore, connectFirestoreEmulator } from 'firebase/firestore';
+import { initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, connectAuthEmulator } from 'firebase/auth';
+import {
+  initializeFirestore, persistentLocalCache, persistentMultipleTabManager, memoryLocalCache, connectFirestoreEmulator,
+} from 'firebase/firestore';
 
 // Public web config (safe to commit: access is controlled by firestore.rules).
 // Any VITE_FIREBASE_* value in .env overrides it, e.g. to point at a test project.
@@ -15,8 +17,14 @@ const config = {
 };
 
 export const app = initializeApp(config);
-export const auth = getAuth(app);
-export const db = getFirestore(app);
+// Name + PIN only: no Google popup/redirect helper, which getAuth() would
+// load (a hidden iframe) before it could say who is signed in.
+export const auth = initializeAuth(app, { persistence: [indexedDBLocalPersistence, browserLocalPersistence] });
+// Keep a copy of the data on the device so the app opens instantly with the
+// last known standings, then updates live.
+let localCache;
+try { localCache = persistentLocalCache({ tabManager: persistentMultipleTabManager() }); } catch { localCache = memoryLocalCache(); }
+export const db = initializeFirestore(app, { localCache });
 // Local testing against the Firebase emulators: npm run emulators + npm run dev:emu
 if (env.VITE_USE_EMULATORS) {
   connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });

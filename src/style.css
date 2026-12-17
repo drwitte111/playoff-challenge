@@ -286,3 +286,11 @@ details summary { cursor: pointer; }
   th, td { padding: 9px 6px; }
 }
 tr.me td.cell.m1, tr.me td.cell.m2, tr.me td.cell.m3, tr.me td.cell.m4 { background: var(--mbg) !important; }
+
+/* Loading screen */
+.splash { min-height: 60vh; display: grid; place-content: center; justify-items: center; gap: 14px; text-align: center; }
+.splash-ball { width: 76px; height: 76px; display: grid; place-items: center; font-size: 38px; border-radius: 22px;
+  background: linear-gradient(135deg, var(--accent), var(--accent2)); box-shadow: 0 12px 30px rgba(34,211,238,.35);
+  animation: splash-bob 1.1s ease-in-out infinite; }
+.splash-text { font-weight: 700; color: var(--muted); letter-spacing: .02em; }
+@keyframes splash-bob { 0%, 100% { transform: translateY(0) rotate(-8deg); } 50% { transform: translateY(-10px) rotate(8deg); } }

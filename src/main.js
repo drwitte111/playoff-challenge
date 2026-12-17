@@ -6,7 +6,7 @@ import {
   reauthenticateWithCredential, EmailAuthProvider, updatePassword,
 } from 'firebase/auth';
 import {
-  collection, doc, onSnapshot, getDoc, setDoc, deleteDoc, updateDoc, serverTimestamp, Timestamp, writeBatch,
+  collection, doc, onSnapshot, getDoc, getDocFromCache, setDoc, deleteDoc, updateDoc, serverTimestamp, Timestamp, writeBatch,
   deleteField, disableNetwork, enableNetwork,
 } from 'firebase/firestore';
 import { ROUNDS, SLOTS, SLOT_POSITIONS, basePoints, multiplierFor } from './scoring.js';
@@ -34,6 +34,12 @@ const S = {
   liveSync: localStorage.getItem('liveSync') === '1', syncing: false, syncInfo: null, // ESPN stat sync (commissioner)
 };
 let dataUnsubs = [];
+// First answers needed before a page is worth drawing (cached copies count).
+const NEEDED = ['season', 'players', 'nflTeams', 'stats', 'entries', 'admin', 'mypicks'];
+const loaded = new Set();
+let loadStart = 0;
+const dataReady = () => NEEDED.every((k) => loaded.has(k));
+const markLoaded = (k) => { if (!loaded.has(k)) { loaded.add(k); if (dataReady()) render(true); } };
 const pickListeners = new Map(); // uid -> unsub (own picks, or everyone's for admins)
 const fetched = new Set(); // `${uid}/${pickId}` already read after kickoff
 
@@ -110,25 +116,27 @@ function scoreEntry(uid) {
 function subscribeData() {
   dataUnsubs.forEach((u) => u()); dataUnsubs = [];
   const onErr = (e) => console.error(e);
-  dataUnsubs.push(onSnapshot(doc(db, seasonPath), (d) => { S.season = d.exists() ? d.data() : null; render(); }, onErr));
+  loadStart = Date.now(); setTimeout(() => render(), 8000); // "still connecting" note
+  dataUnsubs.push(onSnapshot(doc(db, seasonPath), (d) => { S.season = d.exists() ? d.data() : null; markLoaded('season'); render(); },
+    (e) => { onErr(e); markLoaded('season'); }));
   const coll = (name, map, after) => dataUnsubs.push(onSnapshot(collection(db, `${seasonPath}/${name}`), (qs) => {
-    map.clear(); qs.forEach((d) => map.set(d.id, { id: d.id, ...d.data() })); after?.(); render();
-  }, onErr));
+    map.clear(); qs.forEach((d) => map.set(d.id, { id: d.id, ...d.data() })); after?.(); markLoaded(name); render();
+  }, (e) => { onErr(e); markLoaded(name); }));
   coll('players', S.players, syncPicks); coll('stats', S.stats);
   coll('nflTeams', S.nflTeams, () => { scheduleKickoffTimers(); syncPicks(); });
   coll('entries', S.entries, syncPicks);
   dataUnsubs.push(onSnapshot(doc(db, `admins/${S.user.uid}`), (d) => {
-    S.isAdmin = d.exists(); syncPicks(); render();
+    S.isAdmin = d.exists(); syncPicks(); markLoaded('admin'); render();
     if (S.isAdmin && S.liveSync) setTimeout(() => syncEspn(), 3000);
-  }, () => {}));
+  }, () => markLoaded('admin')));
 }
 
 function listenPicks(uid) {
   if (pickListeners.has(uid)) return;
   pickListeners.set(uid, onSnapshot(collection(db, `${seasonPath}/entries/${uid}/picks`), (qs) => {
     const m = new Map(); qs.forEach((d) => m.set(d.id, d.data().slots || {}));
-    S.picks.set(uid, m); render();
-  }, () => pickListeners.delete(uid)));
+    S.picks.set(uid, m); if (uid === S.user?.uid) markLoaded('mypicks'); render();
+  }, () => { pickListeners.delete(uid); if (uid === S.user?.uid) markLoaded('mypicks'); }));
 }
 
 // Own picks (and everyone's, for admins) are live. Other people's buckets are
@@ -145,7 +153,8 @@ function syncPicks() {
         const id = `${round}_${team}`, key = `${uid}/${id}`;
         if (fetched.has(key)) continue;
         fetched.add(key);
-        getDoc(doc(db, `${seasonPath}/entries/${uid}/picks/${id}`)).then((d) => {
+        const ref = doc(db, `${seasonPath}/entries/${uid}/picks/${id}`);
+        getDocFromCache(ref).catch(() => getDoc(ref)).then((d) => {
           const m = S.picks.get(uid) || new Map();
           if (d.exists()) m.set(id, d.data().slots || {}); else m.delete(id);
           S.picks.set(uid, m); render();
@@ -176,7 +185,7 @@ function scheduleKickoffTimers() {
 
 function clearData() {
   dataUnsubs.forEach((u) => u()); dataUnsubs = [];
-  pickListeners.forEach((u) => u()); pickListeners.clear(); fetched.clear();
+  pickListeners.forEach((u) => u()); pickListeners.clear(); fetched.clear(); loaded.clear();
   Object.assign(S, { season: null, isAdmin: false, draft: {}, draftRound: null });
   [S.players, S.nflTeams, S.stats, S.entries, S.picks].forEach((m) => m.clear());
 }
@@ -228,6 +237,7 @@ function draw(navigated) {
   renderHeader();
   if (!S.authReady) return;
   if (!S.user) { app.innerHTML = viewSignedOut(); return; }
+  if (!dataReady()) { app.innerHTML = viewLoading(); return; }
   const r = route();
   // Don't redraw under someone mid-edit; catch up when they leave the field.
   const a = document.activeElement;
@@ -279,6 +289,11 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorke
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { syncPicks(); render(); } });
 
 // ---------- views ----------
+function viewLoading() {
+  const slow = Date.now() - loadStart > 7500;
+  return `<div class="splash"><div class="splash-ball">🏈</div><div class="splash-text">Loading standings…</div>
+    ${slow ? '<p class="muted small">Still connecting. Check your signal; it will load on its own.</p>' : ''}</div>`;
+}
 function viewSignedOut() {
   const up = S.signupMode;
   return `<div class="hero card">
