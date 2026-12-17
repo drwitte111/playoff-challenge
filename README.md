@@ -28,4 +28,7 @@ npm run admin -- load-players players.csv  # bulk-load "Name, POS, TEAM" lines
 npm run admin -- reset-season              # wipe players, stats, kickoffs, entries, picks
 npm run admin -- seed-test                 # 8 fake teams with picks, kickoffs and stats
 npm run admin -- clear-test                # delete just the fake teams
+npm run admin -- prep-sim data/players-2026-sim.csv BUF,SF   # fresh sim: new pool + 8 fake Wild Card teams (keeps real entries)
 ```
+
+`data/players-2026-sim.csv`: QB/RB/WR/TE on the active rosters of the 14 teams in playoff position on Dec 17, 2026 (ESPN standings & rosters).

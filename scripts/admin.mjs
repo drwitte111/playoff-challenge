@@ -10,6 +10,9 @@
 //   node scripts/admin.mjs set-kickoff <round> <TEAM> <ISO time>  e.g. set-kickoff wildcard KC 2027-01-09T21:30:00Z
 //   node scripts/admin.mjs seed-test                  fake teams, lineups, kickoffs and stats for trying the app
 //   node scripts/admin.mjs clear-test                 delete the fake teams (and their picks)
+//   node scripts/admin.mjs prep-sim <players.csv>     fresh start for a sim: drop players/stats/kickoffs/test teams and
+//                                                    everyone's picks (keeps real entries), load players, Wild Card round,
+//                                                    8 fake teams with Wild Card lineups (no kickoffs or stats yet)
 import { readFileSync } from 'node:fs';
 import { initializeApp, applicationDefault } from 'firebase-admin/app';
 import { getFirestore, Timestamp, FieldValue } from 'firebase-admin/firestore';
@@ -72,6 +75,24 @@ if (cmd === 'init-season') {
   console.log(`${team.toUpperCase()} ${round} kickoff: ${new Date(when).toISOString()}`);
 } else if (cmd === 'seed-test') {
   await seedTest();
+} else if (cmd === 'prep-sim') {
+  const entries = db.collection(`seasons/${SEASON}/entries`);
+  const tests = await entries.where('test', '==', true).get();
+  for (const d of tests.docs) await db.recursiveDelete(d.ref);
+  const real = await entries.get();
+  for (const d of real.docs) await db.recursiveDelete(d.ref.collection('picks'));
+  for (const c of ['players', 'stats', 'nflTeams']) await db.recursiveDelete(db.collection(`seasons/${SEASON}/${c}`));
+  console.log(`Removed ${tests.size} test teams; cleared picks for ${real.size} real entries; cleared players, stats, kickoffs`);
+  const slug = (x) => x.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const rows = readFileSync(args[0], 'utf8').split('\n').map((l) => l.split(',').map((x) => x.trim())).filter((r) => r.length === 3);
+  for (let i = 0; i < rows.length; i += 400) {
+    const b = db.batch();
+    for (const [name, pos, team] of rows.slice(i, i + 400)) b.set(db.doc(`seasons/${SEASON}/players/${slug(`${name}-${team}`)}`), { name, pos, team });
+    await b.commit();
+  }
+  await db.doc(`seasons/${SEASON}`).set({ currentRound: 'wildcard', entryOpen: true, locks: FieldValue.delete() }, { merge: true });
+  console.log(`Loaded ${rows.length} players; round set to Wild Card`);
+  await seedSimTeams(args[1] ? args[1].split(',') : []);
 } else if (cmd === 'clear-test') {
   const qs = await db.collection(`seasons/${SEASON}/entries`).where('test', '==', true).get();
   for (const d of qs.docs) await db.recursiveDelete(d.ref);
@@ -152,4 +173,33 @@ async function seedTest() {
   }
   await batch.commit();
   console.log(`Seeded ${fake.length} test teams. Current round: Divisional. ${teams[0]} kicked off 20 min ago; others kick off tomorrow.`);
+}
+
+// 8 fake teams with Wild Card lineups. Players come from starters-ish picks:
+// random, but QBs weighted to the first two listed per team is not knowable,
+// so any rostered player can be chosen. Bye teams (passed in) are skipped.
+async function seedSimTeams(byeTeams) {
+  const players = (await db.collection(`seasons/${SEASON}/players`).get()).docs.map((d) => ({ id: d.id, ...d.data() }))
+    .filter((p) => !byeTeams.includes(p.team));
+  let seed = 11;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'] };
+  const fake = [['Red Zone Rebels', 'Test Alex'], ['Hail Mary Hustlers', 'Test Blake'], ['Fourth & Long', 'Test Casey'],
+    ['Pick Six Pack', 'Test Drew'], ['Blitz Brigade', 'Test Emery'], ['Two-Point Tuesdays', 'Test Finley'],
+    ['Audible Antics', 'Test Gray'], ['Sack Lunch', 'Test Harper']];
+  const batch = db.batch();
+  for (const [teamName, ownerName] of fake) {
+    const uid = `test-${teamName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+    const ref = db.doc(`seasons/${SEASON}/entries/${uid}`);
+    batch.set(ref, { teamName, ownerName, test: true, createdAt: FieldValue.serverTimestamp() });
+    const used = new Set(); const by = {};
+    for (const [slot, pos] of Object.entries(SLOTS)) {
+      const pool = players.filter((x) => pos.includes(x.pos) && !used.has(x.id));
+      const p = pool[Math.floor(rnd() * pool.length)];
+      used.add(p.id); (by[`wildcard_${p.team}`] ??= {})[slot] = p.id;
+    }
+    for (const [id, slots] of Object.entries(by)) batch.set(ref.collection('picks').doc(id), { slots, updatedAt: FieldValue.serverTimestamp() });
+  }
+  await batch.commit();
+  console.log(`Seeded ${fake.length} test teams with Wild Card lineups${byeTeams.length ? ` (no players from bye teams ${byeTeams.join(', ')})` : ''}`);
 }
