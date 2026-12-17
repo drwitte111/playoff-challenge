@@ -15,11 +15,11 @@ service cloud.firestore {
       return r in ['wildcard', 'divisional', 'conference', 'superbowl'];
     }
     // A team's picks lock (and become visible to everyone) at that team's
-    // kickoff for the round: nflTeams/{TEAM}.kickoffs.{round}, set by admin.
+    // kickoff for the round: public/teams -> teams.{TEAM}.kickoffs.{round}.
     function kickedOff(sid, round, team) {
-      let path = /databases/$(database)/documents/seasons/$(sid)/nflTeams/$(team);
-      return exists(path) && round in get(path).data.get('kickoffs', {})
-        && request.time >= get(path).data.kickoffs[round];
+      let path = /databases/$(database)/documents/seasons/$(sid)/public/teams;
+      let t = exists(path) ? get(path).data.get('teams', {}).get(team, {}) : {};
+      return round in t.get('kickoffs', {}) && request.time >= t.kickoffs[round];
     }
     // Player ids end in "-<team>" (e.g. patrick-mahomes-kc), so a bucket can
     // only hold that team's players.
@@ -43,18 +43,18 @@ service cloud.firestore {
       allow read: if signedIn();
       allow write: if isAdmin();
 
-      // Player pool and NFL team status (alive/eliminated).
-      match /players/{pid} {
+      // Bundled so each app open reads a handful of documents:
+      //   public/players  { players: { <pid>: {name, pos, team} } }
+      //   public/teams    { teams: { <TEAM>: {kickoffs: {<round>: ts}, eliminatedRound} } }
+      match /public/{docId} {
         allow read: if signedIn();
         allow write: if isAdmin();
       }
-      match /nflTeams/{abbr} {
-        allow read: if signedIn();
-        allow write: if isAdmin();
-      }
-
-      // Per-round player stat lines. Doc id: `${round}_${playerId}`.
-      match /stats/{statId} {
+      // One per round: live/{round}
+      //   { stats: { <pid>: {passYds, ...} },
+      //     revealed: { <uid>: { <TEAM>: {<slot>: pid} } },  copied at kickoff
+      //     revealedTeams: [TEAM, ...] }
+      match /live/{round} {
         allow read: if signedIn();
         allow write: if isAdmin();
       }

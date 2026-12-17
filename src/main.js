@@ -7,7 +7,7 @@ import {
 } from 'firebase/auth';
 import {
   collection, doc, onSnapshot, getDoc, getDocFromCache, setDoc, deleteDoc, updateDoc, serverTimestamp, Timestamp, writeBatch,
-  deleteField, disableNetwork, enableNetwork,
+  deleteField, disableNetwork, enableNetwork, FieldPath, arrayUnion,
 } from 'firebase/firestore';
 import { ROUNDS, SLOTS, SLOT_POSITIONS, basePoints, multiplierFor } from './scoring.js';
 import { syncOnce } from './espn.js';
@@ -26,6 +26,8 @@ const app = document.getElementById('app');
 const S = {
   user: null, authReady: false, isAdmin: false,
   season: null, players: new Map(), nflTeams: new Map(), stats: new Map(),
+  revealed: {}, // round -> { uid: { TEAM: slots } }, copied at kickoff by the sync
+  revealedTeams: {}, // round -> Set(TEAM)
   entries: new Map(),
   picks: new Map(), // uid -> Map(pickId -> slots)
   draft: {}, // round -> slots being edited
@@ -35,7 +37,7 @@ const S = {
 };
 let dataUnsubs = [];
 // First answers needed before a page is worth drawing (cached copies count).
-const NEEDED = ['season', 'players', 'nflTeams', 'stats', 'entries', 'admin', 'mypicks'];
+const NEEDED = ['season', 'players', 'nflTeams', 'live', 'entries', 'admin', 'mypicks'];
 const loaded = new Set();
 let loadStart = 0;
 const dataReady = () => NEEDED.every((k) => loaded.has(k));
@@ -119,12 +121,35 @@ function subscribeData() {
   loadStart = Date.now(); setTimeout(() => render(), 8000); // "still connecting" note
   dataUnsubs.push(onSnapshot(doc(db, seasonPath), (d) => { S.season = d.exists() ? d.data() : null; markLoaded('season'); render(); },
     (e) => { onErr(e); markLoaded('season'); }));
-  const coll = (name, map, after) => dataUnsubs.push(onSnapshot(collection(db, `${seasonPath}/${name}`), (qs) => {
-    map.clear(); qs.forEach((d) => map.set(d.id, { id: d.id, ...d.data() })); after?.(); markLoaded(name); render();
-  }, (e) => { onErr(e); markLoaded(name); }));
-  coll('players', S.players, syncPicks); coll('stats', S.stats);
-  coll('nflTeams', S.nflTeams, () => { scheduleKickoffTimers(); syncPicks(); });
-  coll('entries', S.entries, syncPicks);
+  // Bundled documents: a whole app open is a handful of reads, and a stat
+  // update is one read per open app (see docs/DATA_MODEL.md).
+  const one = (path, key, apply) => dataUnsubs.push(onSnapshot(doc(db, path), (d) => {
+    apply(d.exists() ? d.data() : {}); markLoaded(key); render();
+  }, (e) => { onErr(e); markLoaded(key); }));
+  one(`${seasonPath}/public/players`, 'players', (d) => {
+    S.players.clear();
+    for (const [id, p] of Object.entries(d.players || {})) S.players.set(id, { id, ...p });
+    syncPicks();
+  });
+  one(`${seasonPath}/public/teams`, 'nflTeams', (d) => {
+    S.nflTeams.clear();
+    for (const [id, t] of Object.entries(d.teams || {})) S.nflTeams.set(id, { id, ...t });
+    scheduleKickoffTimers(); syncPicks();
+  });
+  dataUnsubs.push(onSnapshot(collection(db, `${seasonPath}/live`), (qs) => {
+    S.stats.clear(); S.revealed = {}; S.revealedTeams = {};
+    qs.forEach((d) => {
+      const r = d.id, data = d.data();
+      for (const [pid, st] of Object.entries(data.stats || {})) S.stats.set(`${r}_${pid}`, { pid, round: r, ...st });
+      S.revealed[r] = data.revealed || {};
+      S.revealedTeams[r] = new Set(data.revealedTeams || []);
+    });
+    syncPicks(); markLoaded('live'); render();
+  }, (e) => { onErr(e); markLoaded('live'); }));
+  dataUnsubs.push(onSnapshot(collection(db, `${seasonPath}/entries`), (qs) => {
+    S.entries.clear(); qs.forEach((d) => S.entries.set(d.id, { id: d.id, ...d.data() }));
+    syncPicks(); markLoaded('entries'); render();
+  }, (e) => { onErr(e); markLoaded('entries'); }));
   dataUnsubs.push(onSnapshot(doc(db, `admins/${S.user.uid}`), (d) => {
     S.isAdmin = d.exists(); syncPicks(); markLoaded('admin'); render();
     if (S.isAdmin && S.liveSync) setTimeout(() => syncEspn(), 3000);
@@ -139,8 +164,11 @@ function listenPicks(uid) {
   }, () => { pickListeners.delete(uid); if (uid === S.user?.uid) markLoaded('mypicks'); }));
 }
 
-// Own picks (and everyone's, for admins) are live. Other people's buckets are
-// read once each, right after that team kicks off: they can't change after.
+// Own picks (and everyone's, for admins) are live. Everyone else's picks come
+// from the round's live document, where the sync copies each team's picks at
+// kickoff. Only if that copy is late (sync not running) are the locked
+// buckets read one by one, from the device copy when possible.
+const FALLBACK_AFTER_MS = 3 * 60e3;
 function syncPicks() {
   if (!S.user) return;
   listenPicks(S.user.uid);
@@ -148,9 +176,16 @@ function syncPicks() {
     if (uid === S.user.uid) continue;
     if (S.isAdmin) { listenPicks(uid); continue; }
     for (const round of ROUNDS) {
+      const copy = S.revealed[round]?.[uid] || {};
       for (const team of allTeams()) {
         if (!started(team, round)) continue;
         const id = `${round}_${team}`, key = `${uid}/${id}`;
+        if (S.revealedTeams[round]?.has(team)) {
+          const m = S.picks.get(uid) || new Map();
+          if (copy[team]) m.set(id, copy[team]); else m.delete(id);
+          S.picks.set(uid, m); continue;
+        }
+        if (Date.now() - kickoff(team, round).getTime() < FALLBACK_AFTER_MS) continue;
         if (fetched.has(key)) continue;
         fetched.add(key);
         const ref = doc(db, `${seasonPath}/entries/${uid}/picks/${id}`);
@@ -198,15 +233,18 @@ async function syncEspn(manual = false) {
   if (!S.isAdmin || S.syncing || !S.players.size) return;
   S.syncing = true; render();
   try {
+    const kicks = {}, lines = {};
     const r = await syncOnce({
       currentRound: currentRound(),
       players: [...S.players.values()],
       kickoffMs: (team, round) => kickoff(team, round)?.getTime() ?? null,
       stats: S.stats, finals: espnFinals,
-      writeKickoff: (team, round, date) => setDoc(doc(db, `${seasonPath}/nflTeams/${team}`),
-        { kickoffs: { [round]: Timestamp.fromDate(date) } }, { merge: true }),
-      writeStat: (id, data) => setDoc(doc(db, `${seasonPath}/stats/${id}`), { ...data, updatedAt: serverTimestamp() }),
+      writeKickoff: (team, round, date) => { ((kicks[team] ??= { kickoffs: {} }).kickoffs)[round] = Timestamp.fromDate(date); },
+      writeStat: (id, { pid, round, ...st }) => { ((lines[round] ??= {}))[pid] = st; },
     });
+    if (Object.keys(kicks).length) await setDoc(doc(db, `${seasonPath}/public/teams`), { teams: kicks }, { merge: true });
+    for (const [round, stats] of Object.entries(lines)) await setDoc(doc(db, `${seasonPath}/live/${round}`), { stats }, { merge: true });
+    await revealFromAdmin();
     S.syncInfo = { at: new Date(), ok: true, ...r };
     if (manual) flash(r.round ? `Synced: ${r.stats} stat line(s), ${r.kickoffs} kickoff(s) updated.` : 'No playoff games this week.');
   } catch (e) {
@@ -216,6 +254,21 @@ async function syncEspn(manual = false) {
   } finally { S.syncing = false; render(); }
 }
 setInterval(() => { if (S.liveSync) syncEspn(); }, 60000);
+
+// Backup for the GitHub sync: the commissioner's app sees every pick, so it
+// can copy kicked-off teams' picks into the live documents too.
+async function revealFromAdmin() {
+  if (!S.isAdmin) return;
+  for (const round of ROUNDS) {
+    const teams = allTeams().filter((t) => started(t, round) && !S.revealedTeams[round]?.has(t));
+    if (!teams.length) continue;
+    const revealed = {};
+    for (const [uid, buckets] of S.picks) {
+      for (const t of teams) { const slots = buckets.get(`${round}_${t}`); if (slots) (revealed[uid] ??= {})[t] = slots; }
+    }
+    await setDoc(doc(db, `${seasonPath}/live/${round}`), { revealed, revealedTeams: arrayUnion(...teams) }, { merge: true });
+  }
+}
 
 // ---------- routing ----------
 function route() {
@@ -710,7 +763,7 @@ document.addEventListener('click', async (ev) => {
     if (d.adminround) { S.adminRound = d.adminround; redrawAdmin(); return; }
     if (d.delplayer) {
       const p = S.players.get(d.delplayer);
-      if (confirm(`Remove ${p?.name}?`)) { await deleteDoc(doc(db, `${seasonPath}/players/${d.delplayer}`)); redrawAdmin(); }
+      if (confirm(`Remove ${p?.name}?`)) { await updateDoc(doc(db, `${seasonPath}/public/players`), new FieldPath('players', d.delplayer), deleteField()); redrawAdmin(); }
       return;
     }
     switch (d.act) {
@@ -760,14 +813,14 @@ document.addEventListener('click', async (ev) => {
         break;
       case 'add-players': {
         const lines = document.getElementById('bulk').value.split('\n').map((l) => l.trim()).filter(Boolean);
-        const batch = writeBatch(db); const bad = []; let n = 0;
+        const add = {}; const bad = []; let n = 0;
         for (const line of lines) {
           const [name, pos, team] = line.split(/\t|,/).map((x) => x?.trim());
           const P = pos?.toUpperCase(), T = team?.toUpperCase();
           if (!name || !['QB', 'RB', 'WR', 'TE'].includes(P) || !/^[A-Z0-9]{2,4}$/.test(T || '')) { bad.push(line); continue; }
-          batch.set(doc(db, `${seasonPath}/players/${slug(`${name}-${T}`)}`), { name, pos: P, team: T }); n++;
+          add[slug(`${name}-${T}`)] = { name, pos: P, team: T }; n++;
         }
-        if (n) await batch.commit();
+        if (n) await setDoc(doc(db, `${seasonPath}/public/players`), { players: add }, { merge: true });
         S.bulk = bad.join('\n'); document.getElementById('bulk').value = S.bulk;
         flash(`Added ${n} player${n === 1 ? '' : 's'}.${bad.length ? ` Skipped ${bad.length} line(s): ${bad.slice(0, 3).join(' | ')}` : ''}`, !bad.length);
         break;
@@ -798,25 +851,26 @@ document.addEventListener('change', async (ev) => {
       S.liveSync = t.checked; localStorage.setItem('liveSync', t.checked ? '1' : '0');
       if (t.checked) syncEspn(true); else render();
     } else if (t.dataset.elim) {
-      await setDoc(doc(db, `${seasonPath}/nflTeams/${t.dataset.elim}`), { eliminatedRound: t.value || null }, { merge: true });
+      await setDoc(doc(db, `${seasonPath}/public/teams`), { teams: { [t.dataset.elim]: { eliminatedRound: t.value || null } } }, { merge: true });
       flash(`${t.dataset.elim} updated.`);
     } else if (t.dataset.kickoff) {
       const round = S.adminRound || currentRound(), team = t.dataset.kickoff;
       const value = t.value ? Timestamp.fromDate(new Date(t.value)) : deleteField();
-      await setDoc(doc(db, `${seasonPath}/nflTeams/${team}`), { kickoffs: { [round]: value } }, { merge: true });
+      await setDoc(doc(db, `${seasonPath}/public/teams`), { teams: { [team]: { kickoffs: { [round]: value } } } }, { merge: true });
       flash(t.value ? `${team} kicks off ${when(new Date(t.value))}.` : `${team} kickoff cleared.`);
     } else if (t.dataset.stat) {
       const row = t.closest('[data-statrow]'), pid = row.dataset.statrow;
       const round = S.adminRound || currentRound();
-      const data = { pid, round, manual: true };
+      const data = { manual: true };
       let any = false;
       row.querySelectorAll('[data-stat]').forEach((inp) => {
         const v = inp.value === '' ? 0 : Number(inp.value);
         if (inp.value !== '') any = true;
         data[inp.dataset.stat] = Number.isFinite(v) ? v : 0;
       });
-      const ref = doc(db, `${seasonPath}/stats/${round}_${pid}`);
-      if (any) await setDoc(ref, data); else await deleteDoc(ref);
+      const ref = doc(db, `${seasonPath}/live/${round}`);
+      if (any) await updateDoc(ref, new FieldPath('stats', pid), data).catch(() => setDoc(ref, { stats: { [pid]: data } }, { merge: true }));
+      else await updateDoc(ref, new FieldPath('stats', pid), deleteField()).catch(() => {});
       row.querySelector('[data-pts]').textContent = any ? fmt(basePoints(data)) : '';
     }
   } catch (e) {

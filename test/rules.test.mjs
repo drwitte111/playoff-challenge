@@ -25,8 +25,7 @@ beforeEach(async () => {
     await setDoc(doc(db, 'admins/admin'), {});
     await setDoc(doc(db, S), { entryOpen: true });
     // KC's wild card game has started; PHI's hasn't. BUF has no kickoff set.
-    await setDoc(doc(db, `${S}/nflTeams/KC`), { kickoffs: { wildcard: past } });
-    await setDoc(doc(db, `${S}/nflTeams/PHI`), { kickoffs: { wildcard: future } });
+    await setDoc(doc(db, `${S}/public/teams`), { teams: { KC: { kickoffs: { wildcard: past } }, PHI: { kickoffs: { wildcard: future } } } });
     await setDoc(doc(db, `${S}/entries/alice`), { teamName: 'A' });
     await setDoc(doc(db, `${S}/entries/bob`), { teamName: 'B' });
     await setDoc(doc(db, `${S}/entries/bob/picks/wildcard_KC`), kcPick);
@@ -44,11 +43,17 @@ test('user creates own entry', () =>
 test('user cannot create entry for someone else', () =>
   assertFails(setDoc(doc(as('carl'), `${S}/entries/dave`), { teamName: 'D' })));
 test('user cannot write stats', () =>
-  assertFails(setDoc(doc(as('alice'), `${S}/stats/wildcard_p1`), { td: 9 })));
+  assertFails(setDoc(doc(as('alice'), `${S}/live/wildcard`), { stats: { p1: { td: 9 } } })));
 test('admin writes stats', () =>
-  assertSucceeds(setDoc(doc(as('admin'), `${S}/stats/wildcard_p1`), { td: 1 })));
+  assertSucceeds(setDoc(doc(as('admin'), `${S}/live/wildcard`), { stats: { p1: { td: 1 } } })));
+test('signed-in users read live stats', () => assertSucceeds(getDoc(doc(as('alice'), `${S}/live/wildcard`))));
+test('signed-in users list every round\u2019s live doc', () => assertSucceeds(getDocs(collection(as('alice'), `${S}/live`))));
+test('signed-out users cannot list live docs', () => assertFails(getDocs(collection(as(null), `${S}/live`))));
 test('user cannot set kickoff times', () =>
-  assertFails(setDoc(doc(as('alice'), `${S}/nflTeams/PHI`), { kickoffs: {} })));
+  assertFails(setDoc(doc(as('alice'), `${S}/public/teams`), { teams: {} })));
+test('user cannot edit the player pool', () =>
+  assertFails(setDoc(doc(as('alice'), `${S}/public/players`), { players: {} })));
+test('signed-in users read the player pool', () => assertSucceeds(getDoc(doc(as('alice'), `${S}/public/players`))));
 
 // Locking per player game
 test('pick a player whose game has not started', () =>
