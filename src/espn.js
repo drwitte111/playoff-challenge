@@ -100,7 +100,10 @@ const FIELDS = ['passYds', 'rushYds', 'rec', 'recYds', 'td', 'turnovers'];
 // (manual: true) are never overwritten.
 //   players: [{id, name, team}]   kickoffMs(team, round) -> ms | null
 //   stats: Map(`${round}_${pid}` -> doc)
-export async function syncOnce({ currentRound, players, kickoffMs, stats, writeKickoff, writeStat, weekNumber = null }) {
+//   finals: optional Map(gameId -> times read after it ended). A finished game
+//   is read FINAL_CHECKS more times (late stat corrections), then skipped.
+export const FINAL_CHECKS = 5;
+export async function syncOnce({ currentRound, players, kickoffMs, stats, writeKickoff, writeStat, weekNumber = null, finals = null }) {
   const week = await fetchWeek(currentRound, weekNumber);
   const res = { round: week.round, week: week.week, postseason: week.postseason, kickoffs: 0, stats: 0, games: [] };
   if (!week.round) return res;
@@ -113,6 +116,11 @@ export async function syncOnce({ currentRound, players, kickoffMs, stats, writeK
       if (kickoffMs(t, week.round) !== g.date.getTime()) { await writeKickoff(t, week.round, g.date); res.kickoffs++; }
     }
     if (g.state === 'pre') continue;
+    if (g.state === 'post' && finals) {
+      const n = finals.get(g.id) || 0;
+      if (n >= FINAL_CHECKS) continue;
+      finals.set(g.id, n + 1);
+    }
     const lines = matchLines(await fetchBox(g.id), players.filter((p) => ours.includes(p.team)));
     for (const { pid, ...s } of lines) {
       const id = `${week.round}_${pid}`, prev = stats.get(id);
@@ -122,5 +130,8 @@ export async function syncOnce({ currentRound, players, kickoffMs, stats, writeK
       res.stats++;
     }
   }
+  const soon = Date.now() + 45 * 60e3;
+  res.active = res.games.some((g) => g.state === 'in' || (g.state === 'pre' && g.date.getTime() <= soon)
+    || (g.state === 'post' && finals && (finals.get(g.id) || 0) < FINAL_CHECKS));
   return res;
 }
