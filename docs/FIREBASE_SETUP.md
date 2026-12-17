@@ -49,3 +49,12 @@ It's git-ignored and never committed. Delete it later under Service accounts →
 ```bash
 npm run test:rules    # needs Java 21+; starts the local Firestore emulator
 ```
+
+## Status (project `playoff-challenge-edb89`)
+- [x] Project, Firestore (`nam5`), Google sign-in, web app registered
+- [x] Web config in `src/firebase.js`
+- [x] Security rules + indexes deployed
+- [x] Season `2026-27` created (entries open, no lock times yet)
+- [ ] Commissioner admin: after first sign-in, `npm run admin -- make-admin <email>`
+- [ ] Player pool: load once the playoff field is set
+- [ ] Lock times: `npm run admin -- set-lock wildcard <ISO time>` per round
