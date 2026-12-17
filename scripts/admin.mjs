@@ -19,6 +19,8 @@
 //   node scripts/admin.mjs sync-espn --week 14 --round wildcard   replay a past regular-season week as a round (sims)
 //   node scripts/admin.mjs sim-next-round [TEAM,TEAM] move the sim to the next round: fake teams keep ~half their
 //                                                    players (x2) and get 2-3 from the listed teams
+//   node scripts/admin.mjs reveal                     copy picks of teams that kicked off into the live docs
+//   node scripts/admin.mjs migrate-v2                 move players/nflTeams/stats collections into bundled docs
 //   node scripts/admin.mjs add-team <TEAM>            add a team's QB/RB/WR/TE from its ESPN roster
 //   node scripts/admin.mjs reseed-test [TEAM,TEAM]    replace the fake teams; each gets 2+ players from the listed teams
 import { readFileSync } from 'node:fs';
@@ -35,6 +37,60 @@ const ROUNDS = ['wildcard', 'divisional', 'conference', 'superbowl'];
 initializeApp({ credential: applicationDefault(), projectId: PROJECT });
 const db = getFirestore();
 const [cmd, ...args] = process.argv.slice(2);
+
+// ---- bundled documents (see docs/DATA_MODEL.md) ----
+const PUB = (n) => db.doc(`seasons/${SEASON}/public/${n}`);
+const LIVE = (r) => db.doc(`seasons/${SEASON}/live/${r}`);
+const slugOf = (x) => x.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const playersFrom = (d) => Object.entries(d?.players || {}).map(([id, p]) => ({ id, ...p }));
+const teamsFrom = (d) => new Map(Object.entries(d?.teams || {}));
+const statsFrom = (docs) => {
+  const m = new Map();
+  for (const d of docs) for (const [pid, st] of Object.entries(d.data().stats || {})) m.set(`${d.id}_${pid}`, st);
+  return m;
+};
+const getPlayers = async () => playersFrom((await PUB('players').get()).data());
+const getTeams = async () => teamsFrom((await PUB('teams').get()).data());
+const getStats = async () => statsFrom((await db.collection(`seasons/${SEASON}/live`).get()).docs);
+const addPlayers = (map) => PUB('players').set({ players: map }, { merge: true });
+const setKickoffs = (byTeam) => PUB('teams').set({ teams: byTeam }, { merge: true }); // { TEAM: {kickoffs:{round: ts}} }
+
+// syncOnce reports each change; collect them and write one document per round.
+function collector() {
+  const kicks = {}, lines = {};
+  return {
+    writeKickoff: (t, round, date) => { ((kicks[t] ??= { kickoffs: {} }).kickoffs)[round] = Timestamp.fromDate(date); },
+    writeStat: (id, { pid, round, ...st }) => { (lines[round] ??= {})[pid] = { ...st, updatedAt: Timestamp.now() }; },
+    async flush() {
+      if (Object.keys(kicks).length) await setKickoffs(kicks);
+      for (const [r, stats] of Object.entries(lines)) await LIVE(r).set({ stats }, { merge: true });
+    },
+  };
+}
+
+// Copy the picks of every team that has kicked off into live/{round}, so apps
+// read one document instead of one per person per team.
+//   teams: Map(TEAM -> {kickoffs}); done: optional {round: Set(TEAM)}; uids: optional entry ids
+async function revealStarted(teams, done = null, uids = null) {
+  const now = Date.now(); let n = 0;
+  uids ??= (await db.collection(`seasons/${SEASON}/entries`).listDocuments()).map((r) => r.id);
+  for (const round of ROUNDS) {
+    const have = done?.[round] ?? new Set((await LIVE(round).get()).data()?.revealedTeams || []);
+    const ts = [...teams].filter(([t, d]) => !have.has(t) && d.kickoffs?.[round] && d.kickoffs[round].toMillis() <= now).map(([t]) => t);
+    if (!ts.length) continue;
+    const refs = uids.flatMap((u) => ts.map((t) => db.doc(`seasons/${SEASON}/entries/${u}/picks/${round}_${t}`)));
+    const revealed = {};
+    for (let i = 0; i < refs.length; i += 300) {
+      for (const s of await db.getAll(...refs.slice(i, i + 300))) {
+        if (s.exists) (revealed[s.ref.parent.parent.id] ??= {})[s.id.split('_')[1]] = s.data().slots || {};
+      }
+    }
+    await LIVE(round).set({ revealed, revealedTeams: FieldValue.arrayUnion(...ts) }, { merge: true });
+    ts.forEach((t) => have.add(t)); n += ts.length;
+    console.log(`${new Date().toISOString()} revealed ${round} picks for ${ts.join(', ')}`);
+  }
+  return n;
+}
 
 if (cmd === 'init-season') {
   const id = args[0] || SEASON;
@@ -58,18 +114,17 @@ if (cmd === 'init-season') {
   await db.doc(`admins/${user.uid}`).set({ name: user.displayName || null });
   console.log(`Admin granted: ${user.displayName} (${user.uid})`);
 } else if (cmd === 'load-players') {
-  const slug = (x) => x.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  const batch = db.batch(); let n = 0;
+  const add = {}; let n = 0;
   for (const line of readFileSync(args[0], 'utf8').split('\n').map((l) => l.trim()).filter(Boolean)) {
     const [name, pos, team] = line.split(/\t|,/).map((x) => x.trim());
     const P = pos?.toUpperCase(), T = team?.toUpperCase();
     if (!name || !['QB', 'RB', 'WR', 'TE'].includes(P) || !T) { console.log(`skipped: ${line}`); continue; }
-    batch.set(db.doc(`seasons/${SEASON}/players/${slug(`${name}-${T}`)}`), { name, pos: P, team: T }); n++;
+    add[slugOf(`${name}-${T}`)] = { name, pos: P, team: T }; n++;
   }
-  await batch.commit();
+  await addPlayers(add);
   console.log(`Loaded ${n} players into seasons/${SEASON}`);
 } else if (cmd === 'reset-season') {
-  for (const c of ['players', 'stats', 'nflTeams', 'entries']) {
+  for (const c of ['public', 'live', 'entries']) {
     const ref = db.collection(`seasons/${SEASON}/${c}`);
     const n = (await ref.count().get()).data().count;
     await db.recursiveDelete(ref);
@@ -80,7 +135,7 @@ if (cmd === 'init-season') {
 } else if (cmd === 'set-kickoff') {
   const [round, team, when] = args;
   if (!ROUNDS.includes(round) || !team || isNaN(Date.parse(when))) throw new Error('usage: set-kickoff <round> <TEAM> <ISO time>');
-  await db.doc(`seasons/${SEASON}/nflTeams/${team.toUpperCase()}`).set({ kickoffs: { [round]: Timestamp.fromDate(new Date(when)) } }, { merge: true });
+  await setKickoffs({ [team.toUpperCase()]: { kickoffs: { [round]: Timestamp.fromDate(new Date(when)) } } });
   console.log(`${team.toUpperCase()} ${round} kickoff: ${new Date(when).toISOString()}`);
 } else if (cmd === 'seed-test') {
   await seedTest();
@@ -90,15 +145,10 @@ if (cmd === 'init-season') {
   for (const d of tests.docs) await db.recursiveDelete(d.ref);
   const real = await entries.get();
   for (const d of real.docs) await db.recursiveDelete(d.ref.collection('picks'));
-  for (const c of ['players', 'stats', 'nflTeams']) await db.recursiveDelete(db.collection(`seasons/${SEASON}/${c}`));
+  for (const c of ['public', 'live']) await db.recursiveDelete(db.collection(`seasons/${SEASON}/${c}`));
   console.log(`Removed ${tests.size} test teams; cleared picks for ${real.size} real entries; cleared players, stats, kickoffs`);
-  const slug = (x) => x.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   const rows = readFileSync(args[0], 'utf8').split('\n').map((l) => l.split(',').map((x) => x.trim())).filter((r) => r.length === 3);
-  for (let i = 0; i < rows.length; i += 400) {
-    const b = db.batch();
-    for (const [name, pos, team] of rows.slice(i, i + 400)) b.set(db.doc(`seasons/${SEASON}/players/${slug(`${name}-${team}`)}`), { name, pos, team });
-    await b.commit();
-  }
+  await addPlayers(Object.fromEntries(rows.map(([name, pos, team]) => [slugOf(`${name}-${team}`), { name, pos, team }])));
   await db.doc(`seasons/${SEASON}`).set({ currentRound: 'wildcard', entryOpen: true, locks: FieldValue.delete() }, { merge: true });
   console.log(`Loaded ${rows.length} players; round set to Wild Card`);
   await seedSimTeams(args[1] ? args[1].split(',') : []);
@@ -115,16 +165,16 @@ if (cmd === 'init-season') {
   const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/${T}/roster`);
   if (!r.ok) throw new Error(`ESPN roster ${r.status} for ${T}`);
   const POS = { QB: 'QB', RB: 'RB', FB: 'RB', WR: 'WR', TE: 'TE' };
-  const batch = db.batch(); let n = 0;
+  const add = {}; let n = 0;
   for (const g of (await r.json()).athletes || []) {
     if (g.position !== 'offense') continue;
     for (const a of g.items) {
       const pos = POS[a.position?.abbreviation];
       if (!pos || (a.status?.type && a.status.type !== 'active')) continue;
-      batch.set(db.doc(`seasons/${SEASON}/players/${playerSlug(`${a.displayName}-${T}`)}`), { name: a.displayName, pos, team: T }); n++;
+      add[playerSlug(`${a.displayName}-${T}`)] = { name: a.displayName, pos, team: T }; n++;
     }
   }
-  await batch.commit();
+  await addPlayers(add);
   console.log(`Added ${n} ${T} players`);
 } else if (cmd === 'reseed-test') {
   const qs = await db.collection(`seasons/${SEASON}/entries`).where('test', '==', true).get();
@@ -132,6 +182,10 @@ if (cmd === 'init-season') {
   await seedSimTeams([], args[0] ? args[0].toUpperCase().split(',') : []);
 } else if (cmd === 'sim-next-round') {
   await simNextRound(args[0] ? args[0].toUpperCase().split(',') : []);
+} else if (cmd === 'reveal') {
+  console.log(`Revealed ${await revealStarted(await getTeams())} team-rounds`);
+} else if (cmd === 'migrate-v2') {
+  await migrateV2();
 } else if (cmd === 'clear-test') {
   const qs = await db.collection(`seasons/${SEASON}/entries`).where('test', '==', true).get();
   for (const d of qs.docs) await db.recursiveDelete(d.ref);
@@ -145,7 +199,7 @@ if (cmd === 'init-season') {
 // off 20 minutes ago with partial stats; PHI kicks off tomorrow, so PHI picks
 // are still hidden and editable.
 async function seedTest() {
-  const players = (await db.collection(`seasons/${SEASON}/players`).get()).docs.map((d) => ({ id: d.id, ...d.data() }));
+  const players = await getPlayers();
   if (players.length < 12) throw new Error('Load players first (load-players).');
   let seed = 7;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
@@ -157,10 +211,8 @@ async function seedTest() {
     kick.wildcard[t] = now - (26 * 60 + i * 180) * min;
     kick.divisional[t] = i === 0 ? now - 20 * min : now + 24 * 60 * min + i * 180 * min;
   });
-  for (const t of teams) {
-    await db.doc(`seasons/${SEASON}/nflTeams/${t}`).set({ eliminatedRound: null,
-      kickoffs: { wildcard: ts(kick.wildcard[t]), divisional: ts(kick.divisional[t]) } }, { merge: true });
-  }
+  await setKickoffs(Object.fromEntries(teams.map((t) => [t, { eliminatedRound: null,
+    kickoffs: { wildcard: ts(kick.wildcard[t]), divisional: ts(kick.divisional[t]) } }])));
   await db.doc(`seasons/${SEASON}`).set({ currentRound: 'divisional', entryOpen: true }, { merge: true });
 
   // Stat lines by position
@@ -170,12 +222,14 @@ async function seedTest() {
     if (pos === 'RB') return { passYds: 0, rushYds: r(15, 125), rec: r(0, 5), recYds: r(0, 45), td: r(0, 2), turnovers: rnd() < 0.15 ? 1 : 0 };
     return { passYds: 0, rushYds: 0, rec: r(1, 9), recYds: r(10, 115), td: rnd() < 0.35 ? 1 : 0, turnovers: 0 };
   };
-  let batch = db.batch();
+  const wc = {}, dv = {};
   for (const p of players) {
-    batch.set(db.doc(`seasons/${SEASON}/stats/wildcard_${p.id}`), { pid: p.id, round: 'wildcard', ...line(p.pos) });
-    if (p.team === teams[0]) batch.set(db.doc(`seasons/${SEASON}/stats/divisional_${p.id}`), { pid: p.id, round: 'divisional', ...line(p.pos, 0.5) });
+    wc[p.id] = line(p.pos);
+    if (p.team === teams[0]) dv[p.id] = line(p.pos, 0.5);
   }
-  await batch.commit();
+  await LIVE('wildcard').set({ stats: wc }, { merge: true });
+  await LIVE('divisional').set({ stats: dv }, { merge: true });
+  let batch;
 
   const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'] };
   const lineup = (keep = {}) => {
@@ -211,6 +265,7 @@ async function seedTest() {
     }
   }
   await batch.commit();
+  await revealStarted(await getTeams());
   console.log(`Seeded ${fake.length} test teams. Current round: Divisional. ${teams[0]} kicked off 20 min ago; others kick off tomorrow.`);
 }
 
@@ -218,8 +273,7 @@ async function seedTest() {
 // random, but QBs weighted to the first two listed per team is not knowable,
 // so any rostered player can be chosen. Bye teams (passed in) are skipped.
 async function seedSimTeams(byeTeams, focusTeams = []) {
-  const players = (await db.collection(`seasons/${SEASON}/players`).get()).docs.map((d) => ({ id: d.id, ...d.data() }))
-    .filter((p) => !byeTeams.includes(p.team));
+  const players = (await getPlayers()).filter((p) => !byeTeams.includes(p.team));
   let seed = 11;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'] };
@@ -251,13 +305,17 @@ async function seedSimTeams(byeTeams, focusTeams = []) {
 // memory by listeners (Firestore bills only changes), so polling ESPN every
 // few seconds costs almost no database reads.
 async function watchEspn(secs, untilIdle) {
-  const live = { season: {}, players: [], teams: new Map(), stats: new Map() };
+  const live = { season: {}, players: [], teams: new Map(), stats: new Map(), revealed: {}, uids: [] };
   const ready = [];
   const listen = (ref, apply) => ready.push(new Promise((res, rej) => ref.onSnapshot((s) => { apply(s); res(); }, rej)));
   listen(db.doc(`seasons/${SEASON}`), (d) => { live.season = d.data() || {}; });
-  listen(db.collection(`seasons/${SEASON}/players`), (q) => { live.players = q.docs.map((d) => ({ id: d.id, ...d.data() })); });
-  listen(db.collection(`seasons/${SEASON}/nflTeams`), (q) => { live.teams = new Map(q.docs.map((d) => [d.id, d.data()])); });
-  listen(db.collection(`seasons/${SEASON}/stats`), (q) => { live.stats = new Map(q.docs.map((d) => [d.id, d.data()])); });
+  listen(PUB('players'), (d) => { live.players = playersFrom(d.data()); });
+  listen(PUB('teams'), (d) => { live.teams = teamsFrom(d.data()); });
+  listen(db.collection(`seasons/${SEASON}/live`), (q) => {
+    live.stats = statsFrom(q.docs);
+    live.revealed = Object.fromEntries(ROUNDS.map((r) => [r, new Set(q.docs.find((d) => d.id === r)?.data().revealedTeams || [])]));
+  });
+  listen(db.collection(`seasons/${SEASON}/entries`), (q) => { live.uids = q.docs.map((d) => d.id); });
   await Promise.all(ready);
   const finals = new Map(), start = Date.now(), maxMs = 5.6 * 3600e3;
   let idleRuns = 0, n = 0;
@@ -265,12 +323,13 @@ async function watchEspn(secs, untilIdle) {
   for (;;) {
     let r = null;
     try {
+      const out = collector();
       r = await syncOnce({
         currentRound: live.season.currentRound || 'wildcard', players: live.players, stats: live.stats, finals,
-        kickoffMs: (t, round) => live.teams.get(t)?.kickoffs?.[round]?.toMillis?.() ?? null,
-        writeKickoff: (t, round, date) => db.doc(`seasons/${SEASON}/nflTeams/${t}`).set({ kickoffs: { [round]: Timestamp.fromDate(date) } }, { merge: true }),
-        writeStat: (id, data) => db.doc(`seasons/${SEASON}/stats/${id}`).set({ ...data, updatedAt: FieldValue.serverTimestamp() }),
+        kickoffMs: (t, round) => live.teams.get(t)?.kickoffs?.[round]?.toMillis?.() ?? null, ...out,
       });
+      await out.flush();
+      await revealStarted(live.teams, live.revealed, live.uids);
       if (r.stats || r.kickoffs || ++n % 30 === 1) {
         console.log(`${new Date().toISOString()} ${r.round || 'no round'} · ${r.games.filter((g) => g.state === 'in').map((g) => `${g.name} ${g.detail}`).join(', ') || 'no live games'} · stats ${r.stats} kickoffs ${r.kickoffs}`);
       }
@@ -287,15 +346,14 @@ async function watchEspn(secs, untilIdle) {
 async function syncEspn(weekNumber = null, roundOverride = null) {
   if (roundOverride && !ROUNDS.includes(roundOverride)) throw new Error(`unknown round ${roundOverride}`);
   const season = (await db.doc(`seasons/${SEASON}`).get()).data() || {};
-  const players = (await db.collection(`seasons/${SEASON}/players`).get()).docs.map((d) => ({ id: d.id, ...d.data() }));
-  const teams = new Map((await db.collection(`seasons/${SEASON}/nflTeams`).get()).docs.map((d) => [d.id, d.data()]));
-  const stats = new Map((await db.collection(`seasons/${SEASON}/stats`).get()).docs.map((d) => [d.id, d.data()]));
+  const [players, teams, stats] = await Promise.all([getPlayers(), getTeams(), getStats()]);
+  const out = collector();
   const r = await syncOnce({
     currentRound: roundOverride || season.currentRound || 'wildcard', players, stats, weekNumber: weekNumber ? Number(weekNumber) : null,
-    kickoffMs: (t, round) => teams.get(t)?.kickoffs?.[round]?.toMillis?.() ?? null,
-    writeKickoff: (t, round, date) => db.doc(`seasons/${SEASON}/nflTeams/${t}`).set({ kickoffs: { [round]: Timestamp.fromDate(date) } }, { merge: true }),
-    writeStat: (id, data) => db.doc(`seasons/${SEASON}/stats/${id}`).set({ ...data, updatedAt: FieldValue.serverTimestamp() }),
+    kickoffMs: (t, round) => teams.get(t)?.kickoffs?.[round]?.toMillis?.() ?? null, ...out,
   });
+  await out.flush();
+  await revealStarted(await getTeams());
   console.log(`${new Date().toISOString()} round=${r.round} (week ${r.week}${r.postseason ? ', postseason' : ''}) games=${r.games.length} kickoffs=${r.kickoffs} stats=${r.stats}`
     + r.games.filter((g) => g.state !== 'pre').map((g) => `\n  ${g.name}: ${g.detail}`).join(''));
 }
@@ -307,7 +365,7 @@ async function simNextRound(focusTeams) {
   const from = (await seasonRef.get()).data()?.currentRound || 'wildcard';
   const to = ROUNDS[ROUNDS.indexOf(from) + 1];
   if (!to) throw new Error('Already at the Super Bowl');
-  const players = (await db.collection(`seasons/${SEASON}/players`).get()).docs.map((d) => ({ id: d.id, ...d.data() }));
+  const players = await getPlayers();
   const byId = new Map(players.map((p) => [p.id, p]));
   const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'] };
   let seed = 23;
@@ -334,4 +392,20 @@ async function simNextRound(focusTeams) {
   }
   await seasonRef.set({ currentRound: to }, { merge: true });
   console.log(`Sim moved from ${from} to ${to}: ${tests.size} fake teams got ${to} lineups`);
+}
+
+// One-time move from per-document collections to the bundled documents.
+async function migrateV2() {
+  const base = `seasons/${SEASON}`;
+  const old = async (c) => (await db.collection(`${base}/${c}`).get()).docs;
+  const [pl, tm, st] = await Promise.all([old('players'), old('nflTeams'), old('stats')]);
+  if (pl.length) await addPlayers(Object.fromEntries(pl.map((d) => [d.id, (({ name, pos, team }) => ({ name, pos, team }))(d.data())])));
+  if (tm.length) await setKickoffs(Object.fromEntries(tm.map((d) => [d.id, d.data()])));
+  const byRound = {};
+  for (const d of st) { const { pid, round, ...line } = d.data(); (byRound[round] ??= {})[pid] = line; }
+  for (const [r, stats] of Object.entries(byRound)) await LIVE(r).set({ stats }, { merge: true });
+  console.log(`Moved ${pl.length} players, ${tm.length} teams, ${st.length} stat lines into bundled docs`);
+  await revealStarted(await getTeams());
+  for (const c of ['players', 'nflTeams', 'stats']) await db.recursiveDelete(db.collection(`${base}/${c}`));
+  console.log('Removed the old players, nflTeams and stats collections');
 }
