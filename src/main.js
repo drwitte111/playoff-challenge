@@ -280,8 +280,8 @@ addEventListener('appinstalled', () => { installEvt = null; localStorage.setItem
 function installCard() {
   if (standalone() || localStorage.getItem('installHidden')) return '';
   const close = '<button class="small ghost" data-act="install-hide" aria-label="Dismiss">✕</button>';
-  if (installEvt) return `<div class="card install row"><img src="icons/icon-192.png" alt="" /><div><b>Get the app</b><div class="muted small">One tap from your home screen, full screen.</div></div><div class="spacer"></div><button class="primary small" data-act="install">Install</button>${close}</div>`;
-  if (isIOS()) return `<div class="card install row"><img src="icons/icon-192.png" alt="" /><div><b>Add to your Home Screen</b><div class="muted small">Tap <b>Share</b> <span class="share-ico">⬆︎</span> then <b>Add to Home Screen</b>.</div></div><div class="spacer"></div>${close}</div>`;
+  if (installEvt) return `<div class="card install row"><img src="icons/lxi-192.png" alt="" /><div><b>Get the app</b><div class="muted small">One tap from your home screen, full screen.</div></div><div class="spacer"></div><button class="primary small" data-act="install">Install</button>${close}</div>`;
+  if (isIOS()) return `<div class="card install row"><img src="icons/lxi-192.png" alt="" /><div><b>Add to your Home Screen</b><div class="muted small">Tap <b>Share</b> <span class="share-ico">⬆︎</span> then <b>Add to Home Screen</b>.</div></div><div class="spacer"></div>${close}</div>`;
   return '';
 }
 if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {});
@@ -291,13 +291,13 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { sy
 // ---------- views ----------
 function viewLoading() {
   const slow = Date.now() - loadStart > 7500;
-  return `<div class="splash"><img class="splash-ball" src="icons/icon-192.png" alt="" /><div class="splash-text">Loading standings…</div>
+  return `<div class="splash"><img class="splash-ball" src="icons/lxi-192.png" alt="" /><div class="splash-text">Loading standings…</div>
     ${slow ? '<p class="muted small">Still connecting. Check your signal; it will load on its own.</p>' : ''}</div>`;
 }
 function viewSignedOut() {
   const up = S.signupMode;
   return `<div class="hero card">
-    <img class="hero-badge" src="icons/icon-192.png" alt="" />
+    <img class="hero-badge" src="icons/lxi-192.png" alt="" />
     <div class="eyebrow">${esc(SEASON_ID)} Playoffs</div>
     <h1>NFL Playoff Challenge</h1>
     <p class="muted">Pick 8 players each playoff round. Keep them through the playoffs to multiply their points. Standings update live.</p>
