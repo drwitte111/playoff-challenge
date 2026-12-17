@@ -59,6 +59,7 @@ npm run dev           # app against the real project
 - [x] Web config in `src/firebase.js`
 - [x] Security rules + indexes deployed
 - [x] `drwitte111.github.io` added to authorized domains
+- [x] GitHub Pages source set to GitHub Actions
 - [x] Season `2026-27` created (entries open, no lock times yet)
 - [x] Sign-in switched to name + PIN (Email/Password provider on, Google off)
 - [x] Commissioner: David (account created, admin granted)
