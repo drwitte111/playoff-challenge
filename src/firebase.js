@@ -2,17 +2,20 @@ import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 
+// Public web config (safe to commit: access is controlled by firestore.rules).
+// Any VITE_FIREBASE_* value in .env overrides it, e.g. to point at a test project.
+const env = import.meta.env;
 const config = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID,
+  apiKey: env.VITE_FIREBASE_API_KEY || 'AIzaSyAIqPSs3C_RBrBW8y24I4Cr0gz2rh717Go',
+  authDomain: env.VITE_FIREBASE_AUTH_DOMAIN || 'playoff-challenge-edb89.firebaseapp.com',
+  projectId: env.VITE_FIREBASE_PROJECT_ID || 'playoff-challenge-edb89',
+  storageBucket: env.VITE_FIREBASE_STORAGE_BUCKET || 'playoff-challenge-edb89.firebasestorage.app',
+  messagingSenderId: env.VITE_FIREBASE_MESSAGING_SENDER_ID || '1049527005611',
+  appId: env.VITE_FIREBASE_APP_ID || '1:1049527005611:web:70020c781d78ece27822ee',
 };
 
 export const app = initializeApp(config);
 export const auth = getAuth(app);
 export const db = getFirestore(app);
 export const googleProvider = new GoogleAuthProvider();
-export const SEASON_ID = import.meta.env.VITE_SEASON_ID || '2026-27';
+export const SEASON_ID = env.VITE_SEASON_ID || '2026-27';
