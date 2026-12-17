@@ -1,0 +1,82 @@
+rules_version = '2';
+
+// Data model: see docs/DATA_MODEL.md
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function season(sid) {
+      return get(/databases/$(database)/documents/seasons/$(sid)).data;
+    }
+    function validRound(r) {
+      return r in ['wildcard', 'divisional', 'conference', 'superbowl'];
+    }
+    // A round is locked once its lock time (set by admin) has passed.
+    function locked(sid, r) {
+      let locks = season(sid).get('locks', {});
+      return r in locks && request.time >= locks[r];
+    }
+
+    // Admin list: managed in the Firebase console only.
+    match /admins/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if false;
+    }
+
+    match /seasons/{sid} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+
+      // Player pool and NFL team status (alive/eliminated).
+      match /players/{pid} {
+        allow read: if signedIn();
+        allow write: if isAdmin();
+      }
+      match /nflTeams/{abbr} {
+        allow read: if signedIn();
+        allow write: if isAdmin();
+      }
+
+      // Per-round player stat lines. Doc id: `${round}_${playerId}`.
+      match /stats/{statId} {
+        allow read: if signedIn();
+        allow write: if isAdmin();
+      }
+
+      // One entry per user. Doc id = the user's auth uid.
+      match /entries/{uid} {
+        allow read: if signedIn();
+        allow create: if signedIn() && request.auth.uid == uid
+          && season(sid).get('entryOpen', false) == true
+          && request.resource.data.keys().hasOnly(['teamName', 'ownerName', 'createdAt'])
+          && request.resource.data.teamName is string
+          && request.resource.data.teamName.size() > 0
+          && request.resource.data.teamName.size() <= 40;
+        allow update: if isAdmin() || (signedIn() && request.auth.uid == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['teamName'])
+          && request.resource.data.teamName is string
+          && request.resource.data.teamName.size() > 0
+          && request.resource.data.teamName.size() <= 40);
+        allow delete: if isAdmin();
+
+        // Lineup per round. Doc id = round name.
+        // Others' picks stay hidden until that round locks.
+        match /lineups/{round} {
+          allow read: if signedIn() && validRound(round)
+            && (request.auth.uid == uid || isAdmin() || locked(sid, round));
+          allow write: if validRound(round) && (isAdmin() || (
+            signedIn() && request.auth.uid == uid
+            && exists(/databases/$(database)/documents/seasons/$(sid)/entries/$(uid))
+            && !locked(sid, round)
+            && request.resource.data.keys().hasOnly(['slots', 'updatedAt'])
+            && request.resource.data.slots.keys().hasOnly(
+                 ['QB', 'RB1', 'RB2', 'WR1', 'WR2', 'TE1', 'TE2', 'FLEX'])
+          ));
+        }
+      }
+    }
+  }
+}
