@@ -13,7 +13,9 @@
 //   node scripts/admin.mjs prep-sim <players.csv>     fresh start for a sim: drop players/stats/kickoffs/test teams and
 //                                                    everyone's picks (keeps real entries), load players, Wild Card round,
 //                                                    8 fake teams with Wild Card lineups (no kickoffs or stats yet)
-//   node scripts/admin.mjs sync-espn [--watch]        pull kickoff times and box-score stats from ESPN (once, or every minute)
+//   node scripts/admin.mjs sync-espn [--watch [secs]] pull kickoff times and box-score stats from ESPN (once, or every N seconds)
+//   node scripts/admin.mjs sync-espn --watch 10 --until-idle   what GitHub runs: every 10 s while a game is on or
+//                                                    starts within 45 min, then exits (max ~5.6 h per run)
 //   node scripts/admin.mjs sync-espn --week 14 --round wildcard   replay a past regular-season week as a round (sims)
 //   node scripts/admin.mjs sim-next-round [TEAM,TEAM] move the sim to the next round: fake teams keep ~half their
 //                                                    players (x2) and get 2-3 from the listed teams
@@ -101,12 +103,13 @@ if (cmd === 'init-season') {
   console.log(`Loaded ${rows.length} players; round set to Wild Card`);
   await seedSimTeams(args[1] ? args[1].split(',') : []);
 } else if (cmd === 'sync-espn') {
-  const watch = args.includes('--watch');
   const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : null; };
-  do {
-    try { await syncEspn(opt('--week'), opt('--round')); } catch (e) { console.error(new Date().toISOString(), e.message); }
-    if (watch) await new Promise((r) => setTimeout(r, 60000));
-  } while (watch);
+  if (!args.includes('--watch')) {
+    await syncEspn(opt('--week'), opt('--round'));
+  } else {
+    await watchEspn(Math.max(5, Number(opt('--watch')) || 60), args.includes('--until-idle'));
+  }
+  process.exit(0);
 } else if (cmd === 'add-team') {
   const T = (args[0] || '').toUpperCase();
   const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/${T}/roster`);
@@ -242,6 +245,43 @@ async function seedSimTeams(byeTeams, focusTeams = []) {
   }
   await batch.commit();
   console.log(`Seeded ${fake.length} test teams with Wild Card lineups${byeTeams.length ? ` (no players from bye teams ${byeTeams.join(', ')})` : ''}`);
+}
+
+// Long-running sync: the season, players, kickoffs and stats are kept in
+// memory by listeners (Firestore bills only changes), so polling ESPN every
+// few seconds costs almost no database reads.
+async function watchEspn(secs, untilIdle) {
+  const live = { season: {}, players: [], teams: new Map(), stats: new Map() };
+  const ready = [];
+  const listen = (ref, apply) => ready.push(new Promise((res, rej) => ref.onSnapshot((s) => { apply(s); res(); }, rej)));
+  listen(db.doc(`seasons/${SEASON}`), (d) => { live.season = d.data() || {}; });
+  listen(db.collection(`seasons/${SEASON}/players`), (q) => { live.players = q.docs.map((d) => ({ id: d.id, ...d.data() })); });
+  listen(db.collection(`seasons/${SEASON}/nflTeams`), (q) => { live.teams = new Map(q.docs.map((d) => [d.id, d.data()])); });
+  listen(db.collection(`seasons/${SEASON}/stats`), (q) => { live.stats = new Map(q.docs.map((d) => [d.id, d.data()])); });
+  await Promise.all(ready);
+  const finals = new Map(), start = Date.now(), maxMs = 5.6 * 3600e3;
+  let idleRuns = 0, n = 0;
+  console.log(`Watching ESPN every ${secs}s${untilIdle ? ' until no game is on or about to start' : ''}`);
+  for (;;) {
+    let r = null;
+    try {
+      r = await syncOnce({
+        currentRound: live.season.currentRound || 'wildcard', players: live.players, stats: live.stats, finals,
+        kickoffMs: (t, round) => live.teams.get(t)?.kickoffs?.[round]?.toMillis?.() ?? null,
+        writeKickoff: (t, round, date) => db.doc(`seasons/${SEASON}/nflTeams/${t}`).set({ kickoffs: { [round]: Timestamp.fromDate(date) } }, { merge: true }),
+        writeStat: (id, data) => db.doc(`seasons/${SEASON}/stats/${id}`).set({ ...data, updatedAt: FieldValue.serverTimestamp() }),
+      });
+      if (r.stats || r.kickoffs || ++n % 30 === 1) {
+        console.log(`${new Date().toISOString()} ${r.round || 'no round'} · ${r.games.filter((g) => g.state === 'in').map((g) => `${g.name} ${g.detail}`).join(', ') || 'no live games'} · stats ${r.stats} kickoffs ${r.kickoffs}`);
+      }
+    } catch (e) { console.error(new Date().toISOString(), e.message); }
+    if (untilIdle) {
+      idleRuns = r && !r.active ? idleRuns + 1 : 0;
+      if (idleRuns >= 3) { console.log('No game on or starting soon; stopping.'); return; }
+      if (Date.now() - start > maxMs) { console.log('Time limit for this run; the next scheduled run continues.'); return; }
+    }
+    await new Promise((res) => setTimeout(res, secs * 1000));
+  }
 }
 
 async function syncEspn(weekNumber = null, roundOverride = null) {

@@ -10,7 +10,7 @@ Replaces the Google Form + spreadsheet workflow.
 - **Commissioner (Admin tab):**
   - *Season*: open/close signups, set current round
   - *Teams & players*: kickoff time per team per round, mark NFL teams eliminated, paste the player pool (`Name, POS, TEAM` per line)
-  - *Stats*: **Live sync** pulls box-score stats and kickoff times from ESPN every minute while the commissioner has the app open (`src/espn.js`). Any row can be typed by hand instead; hand-typed rows are never overwritten. Standings update for everyone instantly
+  - *Stats*: stats arrive automatically from ESPN every 10 seconds during games via the **ESPN live sync** GitHub workflow (`.github/workflows/espn-sync.yml`, on when the repo variable `ESPN_SYNC` is `on`; keyless Google access, Firestore only). As a backup, **Live sync** in the app pulls box-score stats and kickoff times from ESPN every minute while the commissioner has the app open (`src/espn.js`). Any row can be typed by hand instead; hand-typed rows are never overwritten. Standings update for everyone instantly
   - *Entries*: see who hasn't submitted a lineup
 
 ## Tech

@@ -193,6 +193,7 @@ function clearData() {
 // ---------- ESPN live sync (commissioner's open app) ----------
 // Every minute: fill this week's kickoff times and pull box-score stats for
 // games that have started. Anyone's app shows the new stats instantly.
+const espnFinals = new Map(); // finished games: a few more reads for late corrections, then skipped
 async function syncEspn(manual = false) {
   if (!S.isAdmin || S.syncing || !S.players.size) return;
   S.syncing = true; render();
@@ -201,7 +202,7 @@ async function syncEspn(manual = false) {
       currentRound: currentRound(),
       players: [...S.players.values()],
       kickoffMs: (team, round) => kickoff(team, round)?.getTime() ?? null,
-      stats: S.stats,
+      stats: S.stats, finals: espnFinals,
       writeKickoff: (team, round, date) => setDoc(doc(db, `${seasonPath}/nflTeams/${team}`),
         { kickoffs: { [round]: Timestamp.fromDate(date) } }, { merge: true }),
       writeStat: (id, data) => setDoc(doc(db, `${seasonPath}/stats/${id}`), { ...data, updatedAt: serverTimestamp() }),

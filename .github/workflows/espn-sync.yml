@@ -1,0 +1,39 @@
+# Pulls live stats and kickoff times from ESPN into Firestore, for everyone.
+# Wakes every 15 minutes; if a game is on or starts within 45 minutes it syncs
+# every 10 seconds until the games end, otherwise it exits right away.
+# Turned on by the repository variable ESPN_SYNC = on.
+# Google access is keyless (Workload Identity Federation): only this repo's
+# main branch may act as espn-sync@, which can only use Firestore.
+name: ESPN live sync
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: espn-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  sync:
+    if: vars.ESPN_SYNC == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --omit=optional
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/1049527005611/locations/global/workloadIdentityPools/github/providers/playoff-challenge
+          service_account: espn-sync@playoff-challenge-edb89.iam.gserviceaccount.com
+      - name: Sync every 10 seconds while games are on
+        run: node scripts/admin.mjs sync-espn --watch 10 --until-idle
