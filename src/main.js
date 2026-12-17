@@ -291,13 +291,13 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { sy
 // ---------- views ----------
 function viewLoading() {
   const slow = Date.now() - loadStart > 7500;
-  return `<div class="splash"><div class="splash-ball">🏈</div><div class="splash-text">Loading standings…</div>
+  return `<div class="splash"><img class="splash-ball" src="icons/icon-192.png" alt="" /><div class="splash-text">Loading standings…</div>
     ${slow ? '<p class="muted small">Still connecting. Check your signal; it will load on its own.</p>' : ''}</div>`;
 }
 function viewSignedOut() {
   const up = S.signupMode;
   return `<div class="hero card">
-    <div class="hero-badge">🏈</div>
+    <img class="hero-badge" src="icons/icon-192.png" alt="" />
     <div class="eyebrow">${esc(SEASON_ID)} Playoffs</div>
     <h1>NFL Playoff Challenge</h1>
     <p class="muted">Pick 8 players each playoff round. Keep them through the playoffs to multiply their points. Standings update live.</p>
