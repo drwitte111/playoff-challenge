@@ -29,7 +29,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci --omit=optional
+      - run: npm ci
       - uses: google-github-actions/auth@v2
         with:
           workload_identity_provider: projects/1049527005611/locations/global/workloadIdentityPools/github/providers/playoff-challenge
