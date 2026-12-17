@@ -15,7 +15,7 @@ Everything here fits in Firebase's free **Spark** plan. No credit card needed.
 ## 3. Turn on sign-in
 1. **Build → Authentication → Get started**.
 2. **Sign-in method** tab → enable **Google**. Set the support email → Save.
-3. **Settings → Authorized domains**: `localhost` and `<project-id>.web.app` are already there.
+3. **Settings → Authorized domains**: `localhost` and `playoff-challenge-edb89.web.app` are already there.
 
 ## 4. Register the web app (gets the config)
 1. **Project settings** (gear icon) → **Your apps** → web icon `</>`.
@@ -36,7 +36,7 @@ npm install
 npx firebase login
 npx firebase use --add          # pick the project, alias "default"
 npm run deploy:rules
-npm run deploy                  # builds and publishes to https://<project-id>.web.app
+npm run deploy                  # builds and publishes to https://playoff-challenge-edb89.web.app
 ```
 
 ## Optional: let Claude deploy and load data directly
