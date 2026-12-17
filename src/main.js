@@ -1,6 +1,10 @@
 import './style.css';
-import { auth, db, googleProvider, SEASON_ID } from './firebase.js';
-import { onAuthStateChanged, signInWithPopup, signInWithRedirect, signOut, signInWithCredential, GoogleAuthProvider } from 'firebase/auth';
+import { auth, db, SEASON_ID } from './firebase.js';
+import { nameToEmail, normalizeName, pinToPassword, validPin } from './names.js';
+import {
+  onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, updateProfile, signOut,
+  reauthenticateWithCredential, EmailAuthProvider, updatePassword,
+} from 'firebase/auth';
 import {
   collection, doc, onSnapshot, setDoc, deleteDoc, updateDoc, serverTimestamp, Timestamp, writeBatch, disableNetwork, enableNetwork,
 } from 'firebase/firestore';
@@ -20,7 +24,7 @@ const S = {
   season: null, players: new Map(), nflTeams: new Map(), stats: new Map(),
   entries: new Map(), lineups: new Map(), // uid -> { round: lineupDoc }
   draft: {}, // round -> slots being edited
-  draftRound: null, newTeamName: '', msg: null,
+  draftRound: null, newTeamName: '', msg: null, signupMode: false,
   adminTab: 'season', adminRound: null, bulk: '',
 };
 let dataUnsubs = [];
@@ -45,8 +49,13 @@ function until(d) {
   const h = Math.floor(ms / 3.6e6), m = Math.floor((ms % 3.6e6) / 6e4);
   return h >= 48 ? `${Math.floor(h / 24)} days` : h ? `${h}h ${m}m` : `${m}m`;
 }
-function flash(text, ok = true) { S.msg = { text, ok }; render(); setTimeout(() => { if (S.msg?.text === text) { S.msg = null; render(); } }, 3500); }
-const msgHtml = () => (S.msg ? `<div class="msg ${S.msg.ok ? 'ok' : 'err'}">${esc(S.msg.text)}</div>` : '');
+function flash(text, ok = true) { S.msg = { text, ok }; render(true); setTimeout(() => { if (S.msg?.text === text) { S.msg = null; render(); } }, 4000); }
+const msgHtml = () => '';
+const toast = document.createElement('div'); toast.id = 'toast'; document.body.appendChild(toast);
+function renderToast() {
+  toast.className = S.msg ? `msg ${S.msg.ok ? 'ok' : 'err'} show` : '';
+  toast.textContent = S.msg?.text || '';
+}
 
 // ---------- scoring ----------
 function scoreEntry(uid) {
@@ -146,6 +155,9 @@ function render(force = false) {
 }
 
 function draw(navigated) {
+  renderToast();
+  const bulk = document.getElementById('bulk'); if (bulk) S.bulk = bulk.value;
+  const ln = document.getElementById('loginName'); if (ln) S.loginName = ln.value;
   renderHeader();
   if (!S.authReady) return;
   if (!S.user) { app.innerHTML = viewSignedOut(); return; }
@@ -154,7 +166,6 @@ function draw(navigated) {
   const a = document.activeElement;
   if (!navigated && app.contains(a) && /^(INPUT|TEXTAREA)$/.test(a.tagName)) { pending = true; return; }
   pending = false;
-  const bulk = document.getElementById('bulk'); if (bulk) S.bulk = bulk.value;
   const views = { standings: viewStandings, team: viewTeam, lineup: viewLineup, rules: viewRules, admin: viewAdmin };
   app.innerHTML = (views[r.name] || viewStandings)(r.arg);
 }
@@ -168,16 +179,28 @@ function renderHeader() {
     ? links.map(([k, label]) => `<a href="#/${k}" class="${r === k || (r === 'team' && k === 'standings') ? 'on' : ''}">${label}</a>`).join('')
     : '';
   document.getElementById('user').innerHTML = S.user
-    ? `<span>${esc(S.user.displayName || S.user.email)}</span><button data-act="signout">Sign out</button>`
+    ? `<span>${esc(S.user.displayName || '')}</span><button data-act="changepin" class="small">Change PIN</button><button data-act="signout">Sign out</button>`
     : '';
 }
 
 // ---------- views ----------
 function viewSignedOut() {
+  const up = S.signupMode;
   return `<div class="hero card">
     <h1>NFL Playoff Challenge</h1>
     <p class="muted">Pick 8 players each playoff round. Keep them through the playoffs to multiply their points. Standings update live.</p>
-    <button class="primary" data-act="signin">Sign in with Google</button>
+    <div class="tabs" style="justify-content:center">
+      <button data-act="mode-in" class="${up ? '' : 'on'}">Sign in</button>
+      <button data-act="mode-up" class="${up ? 'on' : ''}">First time here</button>
+    </div>
+    ${msgHtml()}
+    <form id="authForm" class="login">
+      <input id="loginName" autocomplete="username" placeholder="Your name" maxlength="40" required value="${esc(S.loginName || '')}" />
+      <input id="loginPin" type="password" inputmode="numeric" autocomplete="${up ? 'new-password' : 'current-password'}" placeholder="${up ? 'Make a PIN (4–8 digits)' : 'PIN'}" maxlength="8" required />
+      ${up ? '<input id="loginPin2" type="password" inputmode="numeric" autocomplete="new-password" placeholder="Repeat PIN" maxlength="8" required />' : ''}
+      <button class="primary" type="submit">${up ? 'Create account' : 'Sign in'}</button>
+    </form>
+    <p class="muted small">${up ? 'Use the name people know you by. Remember your PIN — you\'ll need it on every device.' : 'Forgot your PIN? Ask the commissioner to reset it.'}</p>
   </div>`;
 }
 
@@ -424,7 +447,7 @@ function adminEntries() {
         <td>${n === 8 ? '✅ Complete' : n ? `⚠️ ${n}/8` : '❌ Not submitted'}</td></tr>`;
     }).join('')}
     </tbody></table>
-    <p class="muted small">To make someone else a commissioner: <code>npm run admin -- make-admin their@email.com</code></p>
+    <p class="muted small">Forgotten PINs and new commissioners are handled with <code>npm run admin -- reset-pin "Name" 1234</code> / <code>make-admin "Name"</code>.</p>
   </div>`;
 }
 
@@ -443,16 +466,23 @@ document.addEventListener('click', async (ev) => {
       return;
     }
     switch (d.act) {
-      case 'signin':
-        try { await signInWithPopup(auth, googleProvider); }
-        catch (e) { if (e.code === 'auth/popup-blocked') await signInWithRedirect(auth, googleProvider); else throw e; }
+      case 'mode-in': S.signupMode = false; S.msg = null; render(true); break;
+      case 'mode-up': S.signupMode = true; S.msg = null; render(true); break;
+      case 'changepin': {
+        const cur = prompt('Current PIN'); if (!cur) break;
+        const next = prompt('New PIN (4–8 digits)'); if (!next) break;
+        if (!validPin(next)) return flash('PIN must be 4–8 digits.', false);
+        await reauthenticateWithCredential(S.user, EmailAuthProvider.credential(S.user.email, pinToPassword(cur)));
+        await updatePassword(S.user, pinToPassword(next));
+        flash('PIN changed.');
         break;
+      }
       case 'signout': await signOut(auth); location.hash = '#/'; break;
       case 'join': {
         const name = document.getElementById('teamName').value.trim();
         if (!name) return flash('Enter a team name.', false);
         await setDoc(doc(db, `${seasonPath}/entries/${S.user.uid}`), {
-          teamName: name.slice(0, 40), ownerName: S.user.displayName || S.user.email || '', createdAt: serverTimestamp(),
+          teamName: name.slice(0, 40), ownerName: S.user.displayName || '', createdAt: serverTimestamp(),
         });
         flash("You're in! Now pick your lineup.");
         break;
@@ -543,11 +573,37 @@ document.addEventListener('change', async (ev) => {
 });
 
 // ---------- auth ----------
-// Emulator-only test hook (not in production builds): fake Google sign-in.
-if (import.meta.env.VITE_USE_EMULATORS) {
-  window.__testSignIn = (email, name) => signInWithCredential(auth,
-    GoogleAuthProvider.credential(JSON.stringify({ sub: email, email, name, email_verified: true })));
-}
+const AUTH_ERRORS = {
+  'auth/invalid-credential': 'Name or PIN is wrong.',
+  'auth/wrong-password': 'Name or PIN is wrong.',
+  'auth/user-not-found': 'Name or PIN is wrong.',
+  'auth/email-already-in-use': 'That name is taken. Sign in instead, or add a last initial.',
+  'auth/too-many-requests': 'Too many tries. Wait a few minutes and try again.',
+};
+document.addEventListener('submit', async (ev) => {
+  if (ev.target.id !== 'authForm') return;
+  ev.preventDefault();
+  const btn = ev.target.querySelector('button[type=submit]');
+  const name = normalizeName(document.getElementById('loginName').value);
+  const pin = document.getElementById('loginPin').value.trim();
+  try {
+    if (!name) throw new Error('Enter your name.');
+    if (!validPin(pin)) throw new Error('PIN must be 4–8 digits.');
+    btn.disabled = true;
+    if (S.signupMode) {
+      if (pin !== document.getElementById('loginPin2').value.trim()) throw new Error("PINs don't match.");
+      const cred = await createUserWithEmailAndPassword(auth, nameToEmail(name), pinToPassword(pin));
+      await updateProfile(cred.user, { displayName: name });
+      S.user = cred.user; S.signupMode = false; render(true);
+    } else {
+      await signInWithEmailAndPassword(auth, nameToEmail(name), pinToPassword(pin));
+    }
+  } catch (e) {
+    btn.disabled = false;
+    flash(AUTH_ERRORS[e.code] || e.message, false);
+  }
+});
+
 onAuthStateChanged(auth, (u) => {
   S.authReady = true;
   if (u?.uid !== S.user?.uid) { clearData(); S.user = u; if (u) subscribeData(); }

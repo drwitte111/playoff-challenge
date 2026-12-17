@@ -14,7 +14,7 @@ Everything here fits in Firebase's free **Spark** plan. No credit card needed.
 
 ## 3. Turn on sign-in
 1. **Build → Authentication → Get started**.
-2. **Sign-in method** tab → enable **Google**. Set the support email → Save.
+2. **Sign-in method** tab → enable **Email/Password** (the app's name + PIN login uses it).
 3. **Settings → Authorized domains**: add `drwitte111.github.io`.
 
 ## 4. Register the web app (gets the config)
@@ -24,10 +24,10 @@ Everything here fits in Firebase's free **Spark** plan. No credit card needed.
 
 These values are **not secret**: they ship to every browser that opens the app. It's fine to paste them into the chat.
 
-## 5. Make yourself admin
-1. Open the app once and sign in with Google (or sign in from Authentication → Users → Add user).
-2. **Authentication → Users**: copy your **User UID**.
-3. **Firestore → Start collection** → ID `admins` → Document ID = your UID → add any field (e.g. `name: "Commissioner"`) → Save.
+## 5. Make a commissioner
+```bash
+npm run admin -- make-admin "Name"    # after they've created an account
+```
 
 ## 6. Deploy rules
 ```bash
@@ -60,6 +60,7 @@ npm run dev           # app against the real project
 - [x] Security rules + indexes deployed
 - [x] `drwitte111.github.io` added to authorized domains
 - [x] Season `2026-27` created (entries open, no lock times yet)
-- [ ] Commissioner admin: after first sign-in, `npm run admin -- make-admin <email>`
+- [x] Sign-in switched to name + PIN (Email/Password provider on, Google off)
+- [x] Commissioner: David (account created, admin granted)
 - [ ] Player pool: load once the playoff field is set
 - [ ] Lock times: `npm run admin -- set-lock wildcard <ISO time>` per round
