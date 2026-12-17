@@ -34,7 +34,7 @@ seasons/{seasonId}                            # e.g. "2026-27"
 | Create own entry | Signed-in user, while `entryOpen` is true |
 | Rename own team | Owner |
 | Set / change a pick | Owner, until that player's team kicks off |
-| See someone else's pick | Everyone, once that player's team kicks off |
+| See someone else's pick | Everyone, once that player's team kicks off (the app hides them from the commissioner too; the database still lets admins read them so the Entries tab can show who has submitted) |
 | Players, stats, team results, kickoff times | Admin only |
 | Make someone admin | Firebase console only |
 

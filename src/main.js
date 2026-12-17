@@ -71,10 +71,15 @@ const multLegend = () => [1, 2, 3, 4].map(multBadge).join(' ');
 const sortObj = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v).sort());
 
 // uid -> { round: { slots } } built from whatever buckets this user can see.
-function lineupsOf(uid) {
+// Everyone, the commissioner included, only sees another person's pick once
+// that player's game has kicked off. (`all` is for the commissioner's
+// "lineup submitted?" counts, which never show names.)
+function lineupsOf(uid, all = false) {
   const out = {};
+  const mine = uid === S.user?.uid;
   for (const [id, slots] of S.picks.get(uid) || []) {
-    const [round] = id.split('_');
+    const [round, team] = id.split('_');
+    if (!mine && !all && !started(team, round)) continue;
     out[round] ??= { slots: {} };
     Object.assign(out[round].slots, slots);
   }
@@ -319,7 +324,7 @@ function pickCell(uid, lu, round, slot) {
   const pid = lu[round]?.slots?.[slot];
   const p = pid && S.players.get(pid);
   if (!p) {
-    const hidden = uid !== S.user.uid && !S.isAdmin && !roundAllStarted(round);
+    const hidden = uid !== S.user.uid && !roundAllStarted(round);
     return hidden ? '<td class="cell hidden" title="Hidden until his game kicks off">🔒</td>' : '<td class="cell muted">—</td>';
   }
   const st = S.stats.get(`${round}_${p.id}`);
@@ -357,11 +362,11 @@ function viewTeam(uid) {
   if (!e) return `<div class="card">Team not found. <a href="#/">Back</a></div>`;
   const { lu, byRound, total } = scoreEntry(uid);
   const rounds = ROUNDS.map((r, i) => {
-    if (!lu[r] && (uid === S.user.uid || S.isAdmin || roundAllStarted(r))) return '';
+    if (!lu[r] && (uid === S.user.uid || roundAllStarted(r))) return '';
     const rows = SLOTS.map((slot) => {
       const p = S.players.get(lu[r]?.slots?.[slot]);
       if (!p) {
-        const hidden = uid !== S.user.uid && !S.isAdmin && !roundAllStarted(r);
+        const hidden = uid !== S.user.uid && !roundAllStarted(r);
         return `<tr><td>${slot}</td><td class="muted">${hidden ? '🔒 Hidden until his game kicks off' : '—'}</td><td></td><td></td><td></td></tr>`;
       }
       const st = S.stats.get(`${r}_${p.id}`);
@@ -556,7 +561,7 @@ function adminEntries() {
     <h2>Entries <span class="muted small">${list.length}</span></h2>
     <table><thead><tr><th>Team</th><th>Owner</th><th>${ROUND_NAMES[cr]} lineup</th></tr></thead><tbody>
     ${list.map((e) => {
-      const n = Object.values(lineupsOf(e.id)[cr]?.slots || {}).filter(Boolean).length;
+      const n = Object.values(lineupsOf(e.id, true)[cr]?.slots || {}).filter(Boolean).length;
       return `<tr><td><a href="#/team/${esc(e.id)}">${esc(e.teamName)}</a>${e.test ? ' <span class="pill locked">test</span>' : ''}</td><td>${esc(e.ownerName || '')}</td>
         <td>${n === 8 ? '✅ Complete' : n ? `⚠️ ${n}/8` : '❌ Not submitted'}</td></tr>`;
     }).join('')}
