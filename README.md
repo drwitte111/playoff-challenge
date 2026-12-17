@@ -24,4 +24,6 @@ Run from a terminal signed in with `gcloud auth application-default login`:
 npm run admin -- reset-pin "Name" 1234     # someone forgot their PIN
 npm run admin -- make-admin "Name"         # add a commissioner
 npm run admin -- create-user "Name" 1234   # create a login for someone
+npm run admin -- load-players players.csv  # bulk-load "Name, POS, TEAM" lines
+npm run admin -- reset-season              # wipe players, stats, entries, lineups (e.g. after testing)
 ```
