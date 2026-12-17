@@ -260,6 +260,24 @@ function avatar(name, size = '') {
   return `<span class="avatar ${size}" style="--h:${h % 360}">${esc(ini)}</span>`;
 }
 
+// ---------- install to home screen ----------
+// Android/Chrome offers a real install prompt; iPhone needs Share → Add to Home Screen.
+let installEvt = null;
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; render(); });
+addEventListener('appinstalled', () => { installEvt = null; localStorage.setItem('installHidden', '1'); render(); });
+function installCard() {
+  if (standalone() || localStorage.getItem('installHidden')) return '';
+  const close = '<button class="small ghost" data-act="install-hide" aria-label="Dismiss">✕</button>';
+  if (installEvt) return `<div class="card install row"><img src="icons/icon-192.png" alt="" /><div><b>Get the app</b><div class="muted small">One tap from your home screen, full screen.</div></div><div class="spacer"></div><button class="primary small" data-act="install">Install</button>${close}</div>`;
+  if (isIOS()) return `<div class="card install row"><img src="icons/icon-192.png" alt="" /><div><b>Add to your Home Screen</b><div class="muted small">Tap <b>Share</b> <span class="share-ico">⬆︎</span> then <b>Add to Home Screen</b>.</div></div><div class="spacer"></div>${close}</div>`;
+  return '';
+}
+if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {});
+// Coming back to the app after it sat in the background: refresh clocks and locks.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { syncPicks(); render(); } });
+
 // ---------- views ----------
 function viewSignedOut() {
   const up = S.signupMode;
@@ -336,7 +354,7 @@ function viewStandings() {
       <td class="num total"><b>${fmt(s.total)}</b>${rank > 1 && leader ? `<small>−${fmt(leader - s.total)}</small>` : ''}</td>
     </tr>`).join('');
   const mine = S.entries.get(me);
-  return `${seasonBanner()}
+  return `${installCard()}${seasonBanner()}
     ${!mine && S.season?.entryOpen ? `<div class="card cta row"><div><b>You're not in yet.</b><div class="muted small">Pick a team name and your 8 players.</div></div><div class="spacer"></div><a class="btn primary" href="#/lineup">Join the pool</a></div>` : ''}
     ${podium}
     <div class="card scroll">
@@ -349,21 +367,30 @@ function viewStandings() {
     </div>`;
 }
 
-// One cell per pick: revealed player with points, 🔒 if still hidden, — if empty.
-function pickCell(uid, lu, round, slot) {
-  const ri = ROUNDS.indexOf(round);
+// One pick: revealed player with points, 🔒 if still hidden, — if empty.
+function pickInfo(uid, lu, round, slot) {
   const pid = lu[round]?.slots?.[slot];
   const p = pid && S.players.get(pid);
-  if (!p) {
-    const hidden = uid !== S.user.uid && !roundAllStarted(round);
-    return hidden ? '<td class="cell hidden" title="Hidden until his game kicks off">🔒</td>' : '<td class="cell muted">—</td>';
-  }
+  if (!p) return { kind: uid !== S.user.uid && !roundAllStarted(round) ? 'hidden' : 'empty' };
   const st = S.stats.get(`${round}_${p.id}`);
-  const m = multiplierFor(lu, slot, ri);
+  const m = multiplierFor(lu, slot, ROUNDS.indexOf(round));
   const live = started(p.team, round);
-  return `<td class="cell m${m} ${live ? '' : 'pending'}" title="${esc(p.name)} (${esc(p.pos)}, ${esc(p.team)}) · ×${m}">
-    <div class="pname">${esc(shortName(p.name))}</div>
-    <div class="psub">${esc(p.team)} · ×${m}${st ? ` · <b>${fmt(basePoints(st) * m)}</b>` : live ? '' : ' · 🔒'}</div></td>`;
+  return { kind: 'pick', p, m, live,
+    sub: `${esc(p.team)} · ×${m}${st ? ` · <b>${fmt(basePoints(st) * m)}</b>` : live ? '' : ' · 🔒'}` };
+}
+function pickCell(uid, lu, round, slot) {
+  const i = pickInfo(uid, lu, round, slot);
+  if (i.kind === 'hidden') return '<td class="cell hidden" title="Hidden until his game kicks off">🔒</td>';
+  if (i.kind === 'empty') return '<td class="cell muted">—</td>';
+  return `<td class="cell m${i.m} ${i.live ? '' : 'pending'}" title="${esc(i.p.name)} (${esc(i.p.pos)}, ${esc(i.p.team)}) · ×${i.m}">
+    <div class="pname">${esc(shortName(i.p.name))}</div><div class="psub">${i.sub}</div></td>`;
+}
+function pickChip(uid, lu, round, slot) {
+  const i = pickInfo(uid, lu, round, slot);
+  const label = `<span class="chip-slot">${slot}</span>`;
+  if (i.kind === 'hidden') return `<div class="chip hidden">${label}<span class="pname">🔒</span></div>`;
+  if (i.kind === 'empty') return `<div class="chip empty">${label}<span class="pname">—</span></div>`;
+  return `<div class="chip m${i.m} ${i.live ? '' : 'pending'}">${label}<span class="pname">${esc(shortName(i.p.name))}</span><span class="psub">${i.sub}</span></div>`;
 }
 
 function viewBoard() {
@@ -375,7 +402,7 @@ function viewBoard() {
       <h1 style="margin:0 0 6px">${ROUND_NAMES[round]} board</h1>
       ${gamesStrip(round)}
     </div>
-    <div class="card scroll board">
+    <div class="card scroll board board-table">
       ${rows.length ? `<table>
         <thead><tr><th class="sticky">Team</th>${SLOTS.map((s) => `<th>${s}</th>`).join('')}<th class="num">Rd</th><th class="num">Total</th></tr></thead>
         <tbody>${rows.map(({ e, s }) => `<tr class="${e.id === me ? 'me' : ''}">
@@ -385,6 +412,15 @@ function viewBoard() {
           <td class="num"><b>${fmt(s.total)}</b></td></tr>`).join('')}
         </tbody></table>` : '<p class="muted">No teams yet.</p>'}
       <p class="muted small row">${multLegend()} <span>🔒 = hidden until that player's game kicks off. Your own row always shows your picks.</span></p>
+    </div>
+    <div class="board-cards">
+      ${rows.map(({ e, s, rank }) => `<div class="card bcard ${e.id === me ? 'me' : ''}">
+        <a class="bhead" href="#/team/${esc(e.id)}"><span class="rank">${rank}</span>${avatar(e.ownerName || e.teamName)}
+          <span class="bname"><b>${esc(e.teamName)}</b><small>${esc(e.ownerName || '')}</small></span>
+          <span class="bpts"><b>${s.byRound[round] != null ? fmt(s.byRound[round]) : '–'}</b><small>${fmt(s.total)} total</small></span></a>
+        <div class="chips">${SLOTS.map((slot) => pickChip(e.id, s.lu, round, slot)).join('')}</div>
+      </div>`).join('') || '<div class="card muted">No teams yet.</div>'}
+      <p class="muted small row">${multLegend()} <span>🔒 hidden until that player's game kicks off</span></p>
     </div>`;
 }
 
@@ -392,24 +428,27 @@ function viewTeam(uid) {
   const e = S.entries.get(uid);
   if (!e) return `<div class="card">Team not found. <a href="#/">Back</a></div>`;
   const { lu, byRound, total } = scoreEntry(uid);
+  const mine = uid === S.user.uid, cri = ROUNDS.indexOf(currentRound());
   const rounds = ROUNDS.map((r, i) => {
-    if (!lu[r] && (uid === S.user.uid || roundAllStarted(r))) return '';
+    if (!lu[r] && (mine || roundAllStarted(r) || i > cri)) return '';
+    const head = `<h2>${ROUND_NAMES[r]} <span class="muted small">${fmt(byRound[r] || 0)} pts</span></h2>`;
+    if (!lu[r]) return `<div class="card">${head}<p class="muted">🔒 Picks show up as each player's game kicks off.</p></div>`;
     const rows = SLOTS.map((slot) => {
       const p = S.players.get(lu[r]?.slots?.[slot]);
       if (!p) {
-        const hidden = uid !== S.user.uid && !roundAllStarted(r);
-        return `<tr><td>${slot}</td><td class="muted">${hidden ? '🔒 Hidden until his game kicks off' : '—'}</td><td></td><td></td><td></td></tr>`;
+        const hidden = !mine && !roundAllStarted(r);
+        return `<tr><td class="tslot">${slot}</td><td class="muted" colspan="3">${hidden ? '🔒 Hidden until kickoff' : '—'}</td></tr>`;
       }
       const st = S.stats.get(`${r}_${p.id}`);
       const m = multiplierFor(lu, slot, i), base = st ? basePoints(st) : null;
-      return `<tr><td>${slot}</td>
-        <td>${esc(p.name)} <span class="muted small">${esc(p.pos)} · ${esc(p.team)}</span>${teamAlive(p.team, r) ? '' : ' <span class="pill out">out</span>'}</td>
-        <td class="num">${base == null ? '<span class="muted">–</span>' : fmt(base)}</td>
+      return `<tr><td class="tslot">${slot}</td>
+        <td><div class="tname">${esc(p.name)}${teamAlive(p.team, r) ? '' : ' <span class="pill out">out</span>'}</div>
+          <div class="muted small">${esc(p.pos)} · ${esc(p.team)}${base == null ? '' : ` · ${fmt(base)} pts`}</div></td>
         <td class="num">${multBadge(m)}</td>
-        <td class="num"><b>${base == null ? '' : fmt(base * m)}</b></td></tr>`;
+        <td class="num"><b>${base == null ? '<span class="muted">–</span>' : fmt(base * m)}</b></td></tr>`;
     }).join('');
-    return `<div class="card scroll"><h2>${ROUND_NAMES[r]} <span class="muted small">${fmt(byRound[r] || 0)} pts</span></h2>
-      <table><thead><tr><th>Slot</th><th>Player</th><th class="num">Pts</th><th class="num">Mult</th><th class="num">Total</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    return `<div class="card">${head}
+      <table class="teamtable"><thead><tr><th>Slot</th><th>Player</th><th class="num">Mult</th><th class="num">Pts</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }).join('');
   return `<p><a href="#/">← Standings</a></p>
     <h1>${esc(e.teamName)} <span class="muted small">${esc(e.ownerName || '')} · ${fmt(total)} pts</span></h1>
@@ -465,7 +504,8 @@ function viewLineup() {
     const opts = available.filter((x) => SLOT_POSITIONS[slot].includes(x.pos) && (x.id === pid || !used.has(x.id)))
       .map((x) => {
         const k = kickoff(x.team, round);
-        return `<option value="${esc(x.id)}" ${x.id === pid ? 'selected' : ''}>${esc(x.name)} (${esc(x.pos)}, ${esc(x.team)}${k ? ` · ${esc(whenShort(k))}` : ''})</option>`;
+        const pos = SLOT_POSITIONS[slot].length > 1 ? `${x.pos} ` : '';
+        return `<option value="${esc(x.id)}" ${x.id === pid ? 'selected' : ''}>${esc(x.name)} · ${pos}${esc(x.team)}${k ? ` · ${esc(whenShort(k))}` : ''}</option>`;
       }).join('');
     return `<div class="slot"><b>${slot}</b>
       <select data-slot="${slot}"><option value="">— pick ${SLOT_POSITIONS[slot].join('/')} —</option>${opts}</select>
@@ -483,10 +523,10 @@ function viewLineup() {
     <div class="tabs">${ROUNDS.map((r) => `<button data-round="${r}" class="${r === round ? 'on' : ''}">${ROUND_NAMES[r]}</button>`).join('')}</div>
     <div class="card">
       <h2 style="margin:0">${ROUND_NAMES[round]} lineup</h2>
-      ${gamesStrip(round)}
+      ${round === currentRound() ? '' : gamesStrip(round)}
       ${!S.players.size ? '<p class="muted">The commissioner hasn\'t loaded players yet.</p>' : ''}
       <div style="margin-top:8px">${slotRows}</div>
-      ${allLocked ? '' : `<div class="row" style="margin-top:12px">
+      ${allLocked ? '' : `<div class="row savebar">
         <span class="muted small">${used.size}/8 picked${hasSaved ? '' : ' · not saved yet'}${dirty && hasSaved ? ' · unsaved changes' : ''}</span>
         <div class="spacer"></div>
         <button class="primary" data-act="save-lineup" ${dirty ? '' : 'disabled'}>Save lineup</button></div>
@@ -691,6 +731,8 @@ document.addEventListener('click', async (ev) => {
         break;
       }
       case 'sync-now': await syncEspn(true); break;
+      case 'install': if (installEvt) { installEvt.prompt(); await installEvt.userChoice; installEvt = null; render(); } break;
+      case 'install-hide': localStorage.setItem('installHidden', '1'); render(); break;
       case 'save-season':
         await setDoc(doc(db, seasonPath), {
           name: `${SEASON_ID} NFL Playoff Challenge`,
