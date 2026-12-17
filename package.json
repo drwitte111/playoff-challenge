@@ -8,9 +8,10 @@
     "build": "vite build",
     "preview": "vite preview",
     "deploy:rules": "firebase deploy --only firestore:rules,firestore:indexes",
-    "deploy": "npm run build && firebase deploy",
     "test:rules": "firebase emulators:exec --only firestore --project demo-playoff \"node --test test/rules.test.mjs\"",
-    "admin": "node scripts/admin.mjs"
+    "admin": "node scripts/admin.mjs",
+    "emulators": "firebase emulators:start --only auth,firestore --project demo-playoff",
+    "dev:emu": "VITE_USE_EMULATORS=1 vite"
   },
   "dependencies": {
     "firebase": "^13.5.1"

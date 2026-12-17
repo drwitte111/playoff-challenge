@@ -15,11 +15,11 @@ Everything here fits in Firebase's free **Spark** plan. No credit card needed.
 ## 3. Turn on sign-in
 1. **Build → Authentication → Get started**.
 2. **Sign-in method** tab → enable **Google**. Set the support email → Save.
-3. **Settings → Authorized domains**: `localhost` and `playoff-challenge-edb89.web.app` are already there.
+3. **Settings → Authorized domains**: add `drwitte111.github.io`.
 
 ## 4. Register the web app (gets the config)
 1. **Project settings** (gear icon) → **Your apps** → web icon `</>`.
-2. Nickname `web`. Check **Also set up Firebase Hosting**.
+2. Nickname `web`. Leave Firebase Hosting unchecked (the site runs on GitHub Pages).
 3. Copy the `firebaseConfig` block it shows (apiKey, authDomain, projectId, storageBucket, messagingSenderId, appId).
 
 These values are **not secret**: they ship to every browser that opens the app. It's fine to paste them into the chat.
@@ -29,15 +29,16 @@ These values are **not secret**: they ship to every browser that opens the app. 
 2. **Authentication → Users**: copy your **User UID**.
 3. **Firestore → Start collection** → ID `admins` → Document ID = your UID → add any field (e.g. `name: "Commissioner"`) → Save.
 
-## 6. Deploy rules and the app
-From your computer, in this repo:
+## 6. Deploy rules
 ```bash
 npm install
 npx firebase login
-npx firebase use --add          # pick the project, alias "default"
 npm run deploy:rules
-npm run deploy                  # builds and publishes to https://playoff-challenge-edb89.web.app
 ```
+
+The website itself is hosted on **GitHub Pages**, not Firebase Hosting: every push to `main`
+builds and publishes https://drwitte111.github.io/playoff-challenge/ (`.github/workflows/pages.yml`).
+GitHub repo → Settings → Pages → Source must be **GitHub Actions**.
 
 ## Optional: let Claude deploy and load data directly
 Claude can deploy rules and seed players/stats from a cloud session if it has a **service account key**:
@@ -45,15 +46,19 @@ Claude can deploy rules and seed players/stats from a cloud session if it has a 
 This key is full admin access to the project. Only upload it to the session if you're OK with that.
 It's git-ignored and never committed. Delete it later under Service accounts → Manage keys.
 
-## Run the rules tests
+## Local development
 ```bash
-npm run test:rules    # needs Java 21+; starts the local Firestore emulator
+npm run test:rules    # security-rule tests (needs Java 21+)
+npm run emulators     # local Auth + Firestore
+npm run dev:emu       # app at http://localhost:5173/playoff-challenge/ against the emulators
+npm run dev           # app against the real project
 ```
 
 ## Status (project `playoff-challenge-edb89`)
 - [x] Project, Firestore (`nam5`), Google sign-in, web app registered
 - [x] Web config in `src/firebase.js`
 - [x] Security rules + indexes deployed
+- [x] `drwitte111.github.io` added to authorized domains
 - [x] Season `2026-27` created (entries open, no lock times yet)
 - [ ] Commissioner admin: after first sign-in, `npm run admin -- make-admin <email>`
 - [ ] Player pool: load once the playoff field is set
