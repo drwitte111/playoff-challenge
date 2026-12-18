@@ -59,7 +59,10 @@ const setKickoffs = (byTeam) => PUB('teams').set({ teams: byTeam }, { merge: tru
 function collector() {
   const kicks = {}, lines = {};
   return {
-    writeKickoff: (t, round, date) => { ((kicks[t] ??= { kickoffs: {} }).kickoffs)[round] = Timestamp.fromDate(date); },
+    writeKickoff: (t, round, date, opp) => {
+      const e = (kicks[t] ??= { kickoffs: {} }); e.kickoffs[round] = Timestamp.fromDate(date);
+      if (opp) (e.opponents ??= {})[round] = opp;
+    },
     writeStat: (id, { pid, round, ...st }) => { (lines[round] ??= {})[pid] = { ...st, updatedAt: Timestamp.now() }; },
     async flush() {
       if (Object.keys(kicks).length) await setKickoffs(kicks);
@@ -326,7 +329,8 @@ async function watchEspn(secs, untilIdle) {
       const out = collector();
       r = await syncOnce({
         currentRound: live.season.currentRound || 'wildcard', players: live.players, stats: live.stats, finals,
-        kickoffMs: (t, round) => live.teams.get(t)?.kickoffs?.[round]?.toMillis?.() ?? null, ...out,
+        kickoffMs: (t, round) => live.teams.get(t)?.kickoffs?.[round]?.toMillis?.() ?? null,
+        opponentOf: (t, round) => live.teams.get(t)?.opponents?.[round] ?? null, ...out,
       });
       await out.flush();
       await revealStarted(live.teams, live.revealed, live.uids);
@@ -350,7 +354,8 @@ async function syncEspn(weekNumber = null, roundOverride = null) {
   const out = collector();
   const r = await syncOnce({
     currentRound: roundOverride || season.currentRound || 'wildcard', players, stats, weekNumber: weekNumber ? Number(weekNumber) : null,
-    kickoffMs: (t, round) => teams.get(t)?.kickoffs?.[round]?.toMillis?.() ?? null, ...out,
+    kickoffMs: (t, round) => teams.get(t)?.kickoffs?.[round]?.toMillis?.() ?? null,
+    opponentOf: (t, round) => teams.get(t)?.opponents?.[round] ?? null, ...out,
   });
   await out.flush();
   await revealStarted(await getTeams());

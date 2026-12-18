@@ -106,7 +106,7 @@ const FIELDS = ['passYds', 'rushYds', 'rec', 'recYds', 'td', 'turnovers'];
 //   finals: optional Map(gameId -> times read after it ended). A finished game
 //   is read FINAL_CHECKS more times (late stat corrections), then skipped.
 export const FINAL_CHECKS = 5;
-export async function syncOnce({ currentRound, players, kickoffMs, stats, writeKickoff, writeStat, weekNumber = null, finals = null }) {
+export async function syncOnce({ currentRound, players, kickoffMs, opponentOf = () => null, stats, writeKickoff, writeStat, weekNumber = null, finals = null }) {
   const week = await fetchWeek(currentRound, weekNumber);
   const res = { round: week.round, week: week.week, postseason: week.postseason, kickoffs: 0, stats: 0, games: [] };
   if (!week.round) return res;
@@ -116,7 +116,8 @@ export async function syncOnce({ currentRound, players, kickoffMs, stats, writeK
     if (!ours.length) continue;
     res.games.push(g);
     for (const t of ours) {
-      if (kickoffMs(t, week.round) !== g.date.getTime()) { await writeKickoff(t, week.round, g.date); res.kickoffs++; }
+      const opp = g.teams.find((x) => x !== t) || null;
+      if (kickoffMs(t, week.round) !== g.date.getTime() || (opp && opponentOf(t, week.round) !== opp)) { await writeKickoff(t, week.round, g.date, opp); res.kickoffs++; }
     }
     if (g.state === 'pre') continue;
     if (g.state === 'post' && finals) {

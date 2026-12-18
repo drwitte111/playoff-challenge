@@ -241,7 +241,11 @@ async function syncEspn(manual = false) {
       players: [...S.players.values()],
       kickoffMs: (team, round) => kickoff(team, round)?.getTime() ?? null,
       stats: S.stats, finals: espnFinals,
-      writeKickoff: (team, round, date) => { ((kicks[team] ??= { kickoffs: {} }).kickoffs)[round] = Timestamp.fromDate(date); },
+      opponentOf: (team, round) => S.nflTeams.get(team)?.opponents?.[round] ?? null,
+      writeKickoff: (team, round, date, opp) => {
+        const e = (kicks[team] ??= { kickoffs: {} }); e.kickoffs[round] = Timestamp.fromDate(date);
+        if (opp) (e.opponents ??= {})[round] = opp;
+      },
       writeStat: (id, { pid, round, ...st }) => { ((lines[round] ??= {}))[pid] = st; },
     });
     if (Object.keys(kicks).length) await setDoc(doc(db, `${seasonPath}/public/teams`), { teams: kicks }, { merge: true });
@@ -641,13 +645,33 @@ function statLine(st) {
   if (st.turnovers) bits.push(`${st.turnovers} TO`);
   return bits.join(' · ') || 'no stats yet';
 }
+// This round's matchups, in kickoff order: from the opponents ESPN sync records, else teams sharing a kickoff time.
+function roundGames(round) {
+  const seen = new Set(), games = [];
+  const teams = allTeams().filter((t) => kickoff(t, round));
+  for (const t of teams) {
+    if (seen.has(t)) continue;
+    let opp = S.nflTeams.get(t)?.opponents?.[round];
+    if (!opp) {
+      const same = teams.filter((x) => x !== t && !seen.has(x) && kickoff(x, round).getTime() === kickoff(t, round).getTime());
+      if (same.length === 1) opp = same[0];
+    }
+    const pair = opp ? [t, opp] : [t];
+    pair.forEach((x) => seen.add(x));
+    games.push({ key: pair.slice().sort().join('-'), teams: pair, label: pair.join(' vs '), k: kickoff(t, round).getTime() });
+  }
+  return games.sort((a, b) => a.k - b.k || a.label.localeCompare(b.label));
+}
 function viewStats() {
   const round = S.statsRound || currentRound();
   const pos = S.statsPos || 'ALL';
+  const games = roundGames(round);
+  const game = games.find((g) => g.key === S.statsGame) || null;
   const lines = [];
   for (const st of S.stats.values()) {
     if (st.round !== round) continue;
     const p = S.players.get(st.pid);
+    if (game && !game.teams.includes(p?.team)) continue;
     lines.push({ st, name: p?.name || slugName(st.pid), team: p?.team || '', pos: p?.pos || '?', pts: basePoints(st) });
   }
   const groups = (pos === 'ALL' ? [...STAT_POS, '?'] : [pos]).map((g) => [g, lines.filter((l) => l.pos === g).sort((a, b) => b.pts - a.pts || a.name.localeCompare(b.name))]).filter(([, l]) => l.length);
@@ -659,6 +683,7 @@ function viewStats() {
       <h1 style="margin:0 0 6px">${ROUND_NAMES[round]} stats</h1>
       <p class="muted small" style="margin:0 0 10px">Base points before multipliers, best first within each position. Updates live during games.</p>
       <div class="tabs">${['ALL', ...STAT_POS].map((g) => `<button data-statspos="${g}" class="${g === pos ? 'on' : ''}">${g === 'ALL' ? 'All' : g}</button>`).join('')}</div>
+      ${games.length > 1 ? `<div class="tabs">${[{ key: '', label: 'All games' }, ...games].map((g) => `<button data-statsgame="${g.key || 'ALL'}" class="${(game?.key || '') === g.key ? 'on' : ''}">${esc(g.label)}</button>`).join('')}</div>` : ''}
     </div>
     ${groups.length ? groups.map(([g, l]) => `<div class="card">
       <h2 style="margin:0 0 8px">${g === '?' ? 'Other' : g} <span class="muted small">${l.length}</span></h2>
@@ -816,13 +841,14 @@ async function saveLineup(round) {
 
 document.addEventListener('click', async (ev) => {
   if (!ev.target.closest('.usermenu')) document.querySelector('.usermenu')?.removeAttribute('open');
-  const t = ev.target.closest('[data-act],[data-round],[data-boardround],[data-statsround],[data-statspos],[data-admintab],[data-adminround],[data-delplayer]');
+  const t = ev.target.closest('[data-act],[data-round],[data-boardround],[data-statsround],[data-statspos],[data-statsgame],[data-admintab],[data-adminround],[data-delplayer]');
   if (!t) return;
   const d = t.dataset;
   try {
     if (d.round) { S.draftRound = d.round; S.msg = null; render(); return; }
     if (d.boardround) { S.boardRound = d.boardround; render(); return; }
-    if (d.statsround) { S.statsRound = d.statsround; render(); return; }
+    if (d.statsround) { S.statsRound = d.statsround; S.statsGame = ''; render(); return; }
+    if (d.statsgame) { S.statsGame = d.statsgame === 'ALL' ? '' : d.statsgame; render(); return; }
     if (d.statspos) { S.statsPos = d.statspos; render(); return; }
     if (d.admintab) { S.adminTab = d.admintab; S.msg = null; redrawAdmin(); return; }
     if (d.adminround) { S.adminRound = d.adminround; redrawAdmin(); return; }
