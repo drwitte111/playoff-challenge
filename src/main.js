@@ -460,13 +460,18 @@ function pickInfo(uid, lu, round, slot) {
   return { kind: 'pick', p, m, live,
     sub: `${esc(p.team)} · ×${m}${st ? ` · <b>${fmt(basePoints(st) * m)}</b>` : live ? '' : ' · 🔒'}` };
 }
+// "Christian McCaffrey" → "C. McC" (suffixes like Jr./III skipped).
+function tinyName(name) {
+  const w = String(name).trim().split(/\s+/).filter((x, i) => i === 0 || !/^(jr|sr|ii|iii|iv|v)\.?$/i.test(x));
+  return w.length > 1 ? `${w[0][0]}. ${w[w.length - 1].slice(0, 3)}` : w[0].slice(0, 5);
+}
 const teamLogo = (t) => `https://a.espncdn.com/i/teamlogos/nfl/500/${({ WAS: 'wsh' })[t] || String(t).toLowerCase()}.png`;
 function pickCell(uid, lu, round, slot) {
   const i = pickInfo(uid, lu, round, slot);
   if (S.compact && i.kind === 'pick') {
     const st = S.stats.get(`${round}_${i.p.id}`);
     return `<td class="cell compact m${i.m} ${i.live ? '' : 'pending'}" style="--logo:url('${teamLogo(i.p.team)}')" title="${esc(i.p.name)} (${esc(i.p.pos)}, ${esc(i.p.team)}) · ×${i.m}">
-      <span class="cpts">${st ? fmt1(basePoints(st) * i.m) : i.live ? '0' : '–'}</span></td>`;
+      <span class="cname">${esc(tinyName(i.p.name))}</span><span class="cpts">${st ? fmt1(basePoints(st) * i.m) : i.live ? '0' : '–'}</span></td>`;
   }
   if (i.kind === 'hidden') return '<td class="cell hidden" title="Hidden until his game kicks off">🔒</td>';
   if (i.kind === 'empty') return '<td class="cell muted">—</td>';
