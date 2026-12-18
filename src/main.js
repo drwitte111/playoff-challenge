@@ -298,14 +298,14 @@ function draw(navigated) {
   if (!navigated && app.contains(a) && /^(INPUT|TEXTAREA)$/.test(a.tagName)) { pending = true; return; }
   pending = false;
   app.classList.toggle('wide', r.name === 'board');
-  const views = { standings: viewStandings, board: viewBoard, team: viewTeam, lineup: viewLineup, rules: viewRules, admin: viewAdmin };
+  const views = { standings: viewStandings, board: viewBoard, team: viewTeam, lineup: viewLineup, stats: viewStats, rules: viewRules, admin: viewAdmin };
   app.innerHTML = (views[r.name] || viewStandings)(r.arg);
 }
 const redrawAdmin = () => render(true);
 
 function renderHeader() {
   const r = route().name;
-  const links = [['standings', 'Standings', '🏆'], ['board', 'Board', '📋'], ['lineup', 'My Lineup', '✏️'], ['rules', 'Rules', '📖']];
+  const links = [['standings', 'Standings', '🏆'], ['board', 'Board', '📋'], ['lineup', 'My Lineup', '✏️'], ['stats', 'Stats', '📊'], ['rules', 'Rules', '📖']];
   if (S.isAdmin) links.push(['admin', 'Admin', '⚙️']);
   document.getElementById('nav').innerHTML = S.user
     ? links.map(([k, label, ico]) => `<a href="#/${k}" class="${r === k || (r === 'team' && k === 'standings') ? 'on' : ''}"><span class="ico">${ico}</span><span>${label}</span></a>`).join('')
@@ -604,6 +604,44 @@ function viewLineup() {
     </div>`;
 }
 
+// Every player with a recorded stat line in a round, ranked by base points within his position.
+const STAT_POS = ['QB', 'RB', 'WR', 'TE'];
+const slugName = (pid) => pid.split('-').map((w) => w[0]?.toUpperCase() + w.slice(1)).join(' ');
+function statLine(st) {
+  const bits = [];
+  if (st.passYds) bits.push(`${st.passYds} pass`);
+  if (st.rushYds) bits.push(`${st.rushYds} rush`);
+  if (st.rec || st.recYds) bits.push(`${st.rec || 0}-${st.recYds || 0} rec`);
+  if (st.td) bits.push(`${st.td} TD`);
+  if (st.turnovers) bits.push(`${st.turnovers} TO`);
+  return bits.join(' · ') || 'no stats yet';
+}
+function viewStats() {
+  const round = S.statsRound || currentRound();
+  const pos = S.statsPos || 'ALL';
+  const lines = [];
+  for (const st of S.stats.values()) {
+    if (st.round !== round) continue;
+    const p = S.players.get(st.pid);
+    lines.push({ st, name: p?.name || slugName(st.pid), team: p?.team || '', pos: p?.pos || '?', pts: basePoints(st) });
+  }
+  const groups = (pos === 'ALL' ? [...STAT_POS, '?'] : [pos]).map((g) => [g, lines.filter((l) => l.pos === g).sort((a, b) => b.pts - a.pts || a.name.localeCompare(b.name))]).filter(([, l]) => l.length);
+  const row = (l, i) => `<tr><td class="num muted">${i + 1}</td>
+    <td><b>${esc(l.name)}</b> <span class="muted small">${esc(l.team)}</span><div class="muted small">${esc(statLine(l.st))}</div></td>
+    <td class="num"><b>${fmt(l.pts)}</b></td></tr>`;
+  return `<div class="tabs">${ROUNDS.map((r) => `<button data-statsround="${r}" class="${r === round ? 'on' : ''}">${ROUND_NAMES[r]}</button>`).join('')}</div>
+    <div class="card">
+      <h1 style="margin:0 0 6px">${ROUND_NAMES[round]} stats</h1>
+      <p class="muted small" style="margin:0 0 10px">Base points before multipliers, best first within each position. Updates live during games.</p>
+      <div class="tabs">${['ALL', ...STAT_POS].map((g) => `<button data-statspos="${g}" class="${g === pos ? 'on' : ''}">${g === 'ALL' ? 'All' : g}</button>`).join('')}</div>
+    </div>
+    ${groups.length ? groups.map(([g, l]) => `<div class="card">
+      <h2 style="margin:0 0 8px">${g === '?' ? 'Other' : g} <span class="muted small">${l.length}</span></h2>
+      <table class="stats-table"><thead><tr><th class="num">#</th><th>Player</th><th class="num">Pts</th></tr></thead>
+      <tbody>${l.map(row).join('')}</tbody></table></div>`).join('')
+    : '<div class="card muted">No stats recorded for this round yet.</div>'}`;
+}
+
 function viewRules() {
   return `<div class="card">
     <h1>Rules</h1>
@@ -753,12 +791,14 @@ async function saveLineup(round) {
 
 document.addEventListener('click', async (ev) => {
   if (!ev.target.closest('.usermenu')) document.querySelector('.usermenu')?.removeAttribute('open');
-  const t = ev.target.closest('[data-act],[data-round],[data-boardround],[data-admintab],[data-adminround],[data-delplayer]');
+  const t = ev.target.closest('[data-act],[data-round],[data-boardround],[data-statsround],[data-statspos],[data-admintab],[data-adminround],[data-delplayer]');
   if (!t) return;
   const d = t.dataset;
   try {
     if (d.round) { S.draftRound = d.round; S.msg = null; render(); return; }
     if (d.boardround) { S.boardRound = d.boardround; render(); return; }
+    if (d.statsround) { S.statsRound = d.statsround; render(); return; }
+    if (d.statspos) { S.statsPos = d.statspos; render(); return; }
     if (d.admintab) { S.adminTab = d.admintab; S.msg = null; redrawAdmin(); return; }
     if (d.adminround) { S.adminRound = d.adminround; redrawAdmin(); return; }
     if (d.delplayer) {
