@@ -93,6 +93,9 @@ export function matchLines(lines, players) {
 
 export const isRound = (r) => ROUNDS.includes(r);
 
+// Start syncing this long before a kickoff (covers GitHub's scheduler running late).
+export const LEAD_MINUTES = 105;
+
 const FIELDS = ['passYds', 'rushYds', 'rec', 'recYds', 'td', 'turnovers'];
 
 // One sync pass. Writers are passed in so the app (client SDK) and the CLI
@@ -130,7 +133,7 @@ export async function syncOnce({ currentRound, players, kickoffMs, stats, writeK
       res.stats++;
     }
   }
-  const soon = Date.now() + 45 * 60e3;
+  const soon = Date.now() + LEAD_MINUTES * 60e3;
   res.active = res.games.some((g) => g.state === 'in' || (g.state === 'pre' && g.date.getTime() <= soon)
     || (g.state === 'post' && finals && (finals.get(g.id) || 0) < FINAL_CHECKS));
   return res;

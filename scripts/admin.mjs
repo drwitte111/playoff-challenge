@@ -15,7 +15,7 @@
 //                                                    8 fake teams with Wild Card lineups (no kickoffs or stats yet)
 //   node scripts/admin.mjs sync-espn [--watch [secs]] pull kickoff times and box-score stats from ESPN (once, or every N seconds)
 //   node scripts/admin.mjs sync-espn --watch 10 --until-idle   what GitHub runs: every 10 s while a game is on or
-//                                                    starts within 45 min, then exits (max ~5.6 h per run)
+//                                                    starts within 1 h 45 min, then exits (max ~5.6 h per run)
 //   node scripts/admin.mjs sync-espn --week 14 --round wildcard   replay a past regular-season week as a round (sims)
 //   node scripts/admin.mjs sim-next-round [TEAM,TEAM] move the sim to the next round: fake teams keep ~half their
 //                                                    players (x2) and get 2-3 from the listed teams
