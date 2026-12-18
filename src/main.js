@@ -117,6 +117,7 @@ function scoreEntry(uid) {
 }
 
 // ---------- data subscriptions ----------
+const trackerUnsubs = [];
 function subscribeData() {
   dataUnsubs.forEach((u) => u()); dataUnsubs = [];
   const onErr = (e) => console.error(e);
@@ -154,6 +155,11 @@ function subscribeData() {
   }, (e) => { onErr(e); markLoaded('entries'); }));
   dataUnsubs.push(onSnapshot(doc(db, `admins/${S.user.uid}`), (d) => {
     S.isAdmin = d.exists(); syncPicks(); markLoaded('admin'); render();
+    if (S.isAdmin && !trackerUnsubs.length) {
+      // Commissioner only: the tracker's heartbeat and the saved GitHub key.
+      trackerUnsubs.push(onSnapshot(doc(db, `${seasonPath}/public/sync`), (x) => { S.tracker = x.data() || null; render(); }, () => {}));
+      trackerUnsubs.push(onSnapshot(doc(db, 'secrets/github'), (x) => { S.ghToken = x.data()?.token || ''; render(); }, () => {}));
+    }
     if (S.isAdmin && S.liveSync) setTimeout(() => syncEspn(), 3000);
   }, () => markLoaded('admin')));
 }
@@ -717,10 +723,59 @@ function viewAdmin() {
   const tabs = [['season', 'Season'], ['players', 'Teams & players'], ['stats', 'Stats'], ['entries', 'Entries']];
   const body = { season: adminSeason, players: adminPlayers, stats: adminStats, entries: adminEntries }[S.adminTab]();
   return `<h1>Commissioner</h1>
+    ${trackerCard()}
     <div class="tabs">${tabs.map(([k, l]) => `<button data-admintab="${k}" class="${S.adminTab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
     ${body}`;
 }
 const adminRoundTabs = (round) => `<div class="tabs">${ROUNDS.map((r) => `<button data-adminround="${r}" class="${r === round ? 'on' : ''}">${ROUND_NAMES[r]}</button>`).join('')}</div>`;
+
+// ---------- live tracker (GitHub Actions ESPN sync) ----------
+const GH_REPO = 'drwitte111/playoff-challenge', GH_WORKFLOW = 'espn-sync.yml';
+const GH_PAGE = `https://github.com/${GH_REPO}/actions/workflows/${GH_WORKFLOW}`;
+function trackerState() {
+  const t = S.tracker, now = Date.now();
+  const beat = t?.heartbeatAt?.toMillis?.() || 0;
+  if (t?.state === 'running' && now - beat < 100e3) return 'on';
+  if (t?.state === 'starting' && now - (t.requestedAt?.toMillis?.() || 0) < 4 * 60e3) return 'starting';
+  if (t?.state === 'running') return 'stale';
+  return 'off';
+}
+const ago = (ms) => { const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`; };
+function trackerCard() {
+  const t = S.tracker || {}, st = trackerState(), key = !!S.ghToken;
+  const time = (x) => x?.toDate ? esc(whenShort(x.toDate())) : '';
+  const beat = t.heartbeatAt?.toMillis?.() || Date.now();
+  const info = {
+    on: ['on', 'Tracker running', `${t.mode === 'manual' ? 'Started manually' : 'Started by schedule'} ${time(t.startedAt)} · updated ${ago(beat)}<br>${esc(t.detail || '')}`],
+    starting: ['starting', 'Tracker starting…', 'GitHub usually takes 20–60 seconds to start it.'],
+    stale: ['stale', 'Tracker not responding', `Last heard ${ago(beat)}. Start it again.`],
+    off: ['off', 'Tracker off', t.stoppedAt ? `Last ran ${time(t.stoppedAt)}${t.reason ? ` · ${esc(t.reason)}` : ''}` : 'No runs recorded yet.'],
+  }[st];
+  const running = st === 'on' || st === 'starting';
+  const start = key
+    ? `<button class="primary small" data-act="tracker-start">▶ Start tracker</button>`
+    : `<a class="btn primary small" href="${GH_PAGE}" target="_blank" rel="noopener">▶ Start on GitHub</a>`;
+  const stop = st === 'on' && t.runId ? (key
+    ? `<button class="small danger" data-act="tracker-stop">■ Stop</button>`
+    : `<a class="btn small" href="${esc(t.runUrl)}" target="_blank" rel="noopener">Stop on GitHub</a>`) : '';
+  return `<div class="card tracker ${info[0]}">
+    <div class="row"><span class="tdot"></span><b>${info[1]}</b><div class="spacer"></div>${running ? stop : start}</div>
+    <div class="muted small" style="margin-top:6px">${info[2]}</div>
+    <details class="small" style="margin-top:8px"><summary class="muted">${key ? 'GitHub key saved · one-tap start is on' : 'Set up one-tap start (optional)'}</summary>
+      <p class="muted">Runs on its own every 15 min when GitHub keeps to its schedule; a manual start stays on until you stop it (up to about 5½ h).</p>
+      <p class="muted">For one-tap Start/Stop here, create a key on GitHub: <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">new fine-grained token</a> → Repository access: <b>Only select repositories</b> → <b>playoff-challenge</b> → Permissions: <b>Actions: Read and write</b> → Generate, then paste it here. Only admins can read it.</p>
+      <div class="row"><input id="ghToken" type="password" autocomplete="off" placeholder="${key ? '•••••••• saved' : 'github_pat_…'}" style="flex:1" />
+        <button class="small" data-act="tracker-key">Save</button>${key ? '<button class="small ghost" data-act="tracker-key-clear">Remove</button>' : ''}</div>
+    </details>
+  </div>`;
+}
+async function gh(path, method = 'POST', body = null) {
+  const r = await fetch(`https://api.github.com/repos/${GH_REPO}/${path}`, { method,
+    headers: { Authorization: `Bearer ${S.ghToken}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+    body: body ? JSON.stringify(body) : null });
+  if (!r.ok) throw new Error(r.status === 401 ? 'GitHub key rejected (expired or wrong). Save a new one.' : r.status === 403 || r.status === 404 ? 'GitHub key lacks Actions: Read and write on playoff-challenge.' : `GitHub error ${r.status}`);
+}
 
 function adminSeason() {
   const s = S.season || {};
@@ -894,6 +949,20 @@ document.addEventListener('click', async (ev) => {
       case 'sync-now': await syncEspn(true); break;
       case 'install': if (installEvt) { installEvt.prompt(); await installEvt.userChoice; installEvt = null; render(); } break;
       case 'compact': S.compact = !S.compact; localStorage.setItem('compactBoard', S.compact ? '1' : ''); render(); break;
+      case 'tracker-start':
+        await gh(`actions/workflows/${GH_WORKFLOW}/dispatches`, 'POST', { ref: 'main', inputs: { keep_on: true } });
+        await setDoc(doc(db, `${seasonPath}/public/sync`), { state: 'starting', requestedAt: Timestamp.now() }, { merge: true });
+        flash('Tracker starting. It turns green in about a minute.'); break;
+      case 'tracker-stop':
+        if (!confirm('Stop the live tracker? Stats stop updating until it starts again.')) break;
+        await gh(`actions/runs/${S.tracker.runId}/cancel`);
+        flash('Stopping the tracker…'); break;
+      case 'tracker-key': {
+        const v = document.getElementById('ghToken').value.trim();
+        if (!v) { flash('Paste the GitHub key first.', false); break; }
+        await setDoc(doc(db, 'secrets/github'), { token: v }); flash('GitHub key saved.'); break;
+      }
+      case 'tracker-key-clear': await deleteDoc(doc(db, 'secrets/github')); flash('GitHub key removed.'); break;
       case 'install-hide': localStorage.setItem('installHidden', '1'); render(); break;
       case 'save-season':
         await setDoc(doc(db, seasonPath), {

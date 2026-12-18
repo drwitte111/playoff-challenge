@@ -2,6 +2,8 @@
 # Wakes every 15 minutes; if a game is on or starts within 1 h 45 min it syncs
 # every 10 seconds until the games end, otherwise it exits right away.
 # Always on; to pause it, disable the workflow in the repo's Actions tab.
+# Manual starts (Admin tab or Actions → Run workflow) stay on until stopped or ~5.5 h.
+# Each run writes a heartbeat to seasons/<season>/public/sync for the Admin tab.
 # Google access is keyless (Workload Identity Federation): only this repo's
 # main branch may act as espn-sync@, which can only use Firestore.
 name: ESPN live sync
@@ -10,6 +12,11 @@ on:
   schedule:
     - cron: '*/15 * * * *'
   workflow_dispatch:
+    inputs:
+      keep_on:
+        description: 'Stay on until stopped (up to ~5.5 h) instead of stopping when no game is near'
+        type: boolean
+        default: true
 
 concurrency:
   group: espn-sync
@@ -35,4 +42,4 @@ jobs:
           workload_identity_provider: projects/1049527005611/locations/global/workloadIdentityPools/github/providers/playoff-challenge
           service_account: espn-sync@playoff-challenge-edb89.iam.gserviceaccount.com
       - name: Sync every 10 seconds while games are on
-        run: node scripts/admin.mjs sync-espn --watch 10 --until-idle
+        run: node scripts/admin.mjs sync-espn --watch 10 ${{ !(github.event_name == 'workflow_dispatch' && inputs.keep_on) && '--until-idle' || '' }}
