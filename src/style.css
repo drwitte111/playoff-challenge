@@ -153,6 +153,10 @@ tr.me td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
 .board th { padding: 8px 6px; }
 .board .sticky { position: sticky; left: 0; background: var(--card); z-index: 1; min-width: 190px; padding-right: 10px; }
 .board tr.me .sticky { background: #15254a; }
+/* Sticky team column: fully opaque (even on your own highlighted row), and cover the
+   card padding + cell gap to its left so scrolled cells don't peek out beside it. */
+.board .sticky { box-shadow: -28px 0 0 var(--card), 5px 0 0 var(--card); }
+.board tr.me td.sticky { background: #15254a !important; box-shadow: inset 3px 0 0 var(--accent), -28px 0 0 var(--card), 5px 0 0 var(--card); }
 .cell { min-width: 98px; font-size: 13px; padding: 7px 9px !important; }
 .cell .pname { font-weight: 700; white-space: nowrap; }
 .cell .psub { color: var(--muted); font-size: 11.5px; white-space: nowrap; }
