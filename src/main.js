@@ -503,7 +503,7 @@ function viewBoard() {
           <td class="sticky"><a class="teamcell" href="#/team/${esc(e.id)}">${avatar(e.ownerName || e.teamName)}<span><b>${esc(e.teamName)}</b><small>${esc(e.ownerName || '')}</small></span></a></td>
           ${SLOTS.map((slot) => pickCell(e.id, s.lu, round, slot)).join('')}
           <td class="num rdcol">${s.byRound[round] != null ? fmt(s.byRound[round]) : '–'}</td>
-          <td class="num"><b>${fmt(s.total)}</b></td></tr>`).join('')}
+          <td class="num"><b>${fmt(s.total)}</b><small class="rdsub">Rd ${s.byRound[round] != null ? fmt1(s.byRound[round]) : '–'}</small></td></tr>`).join('')}
         </tbody></table>` : '<p class="muted">No teams yet.</p>'}
       <p class="muted small row">${multLegend()} <span>🔒 = hidden until that player's game kicks off. Your own row always shows your picks.</span></p>
     </div>

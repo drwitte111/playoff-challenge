@@ -347,6 +347,7 @@ button.board-tools.off { background: rgba(59,130,246,.14); border: 1px solid rgb
 .cell.compact .cpts { display: block; font-size: 17px; font-weight: 800; line-height: 1.1; }
 .board .cell.compact, .board tr.me td.cell.compact { height: 50px; }
 .board.is-compact .teamcell small { display: none; }
+.rdsub { display: none; }
 /* Upright phones: compact view swaps the cards for the compact table, squeezed to fit the width. */
 @media (max-width: 720px) {
   .board-table.is-compact { display: block; padding: 6px 2px; }
@@ -355,6 +356,7 @@ button.board-tools.off { background: rgba(59,130,246,.14); border: 1px solid rgb
   .board.is-compact .sticky { width: 90px; max-width: 90px; padding: 2px 3px 2px 4px !important; }
   .board.is-compact .teamcell b { font-size: 10.5px; line-height: 1.15; display: block; overflow-wrap: break-word; }
   .board.is-compact .rdcol { display: none; }
+  .board.is-compact .rdsub { display: block; font-size: 9.5px; color: var(--muted); font-weight: 600; margin-top: 2px; white-space: nowrap; }
   .board.is-compact .sticky, .board.is-compact tr.me td.sticky { box-shadow: -28px 0 0 var(--card), 1px 0 0 var(--card) !important; }
   .board.is-compact tr.me td.sticky { box-shadow: inset 3px 0 0 var(--accent), -28px 0 0 var(--card), 1px 0 0 var(--card) !important; }
   .board.is-compact .cell { min-width: 0; width: 27px; }
