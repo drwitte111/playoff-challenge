@@ -303,6 +303,17 @@ function draw(navigated) {
 }
 const redrawAdmin = () => render(true);
 
+// On phones the tab bar is fixed to the bottom. iOS misplaces a fixed element that sits inside
+// the sticky header (it drifts up during scroll bounce), so park it directly under <body> there.
+const phoneMQ = matchMedia('(max-width: 720px)');
+function placeNav() {
+  const nav = document.getElementById('nav'), top = document.querySelector('header.top');
+  if (phoneMQ.matches) { if (nav.parentElement !== document.body) document.body.appendChild(nav); }
+  else if (nav.parentElement !== top) top.insertBefore(nav, document.getElementById('user'));
+}
+placeNav();
+phoneMQ.addEventListener('change', placeNav);
+
 function renderHeader() {
   const r = route().name;
   const links = [['standings', 'Standings', '🏆'], ['board', 'Board', '📋'], ['lineup', 'My Lineup', '✏️'], ['stats', 'Stats', '📊'], ['rules', 'Rules', '📖']];
