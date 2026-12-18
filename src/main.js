@@ -48,6 +48,7 @@ const fetched = new Set(); // `${uid}/${pickId}` already read after kickoff
 
 // ---------- helpers ----------
 const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt1 = (n) => (Math.round(n * 10) / 10).toLocaleString(undefined, { maximumFractionDigits: 1 });
 const fmt = (n) => (Math.round(n * 100) / 100).toLocaleString(undefined, { maximumFractionDigits: 2 });
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const currentRound = () => S.season?.currentRound || 'wildcard';
@@ -465,7 +466,7 @@ function pickCell(uid, lu, round, slot) {
   if (S.compact && i.kind === 'pick') {
     const st = S.stats.get(`${round}_${i.p.id}`);
     return `<td class="cell compact m${i.m} ${i.live ? '' : 'pending'}" style="--logo:url('${teamLogo(i.p.team)}')" title="${esc(i.p.name)} (${esc(i.p.pos)}, ${esc(i.p.team)}) · ×${i.m}">
-      <span class="cpts">${st ? fmt(basePoints(st) * i.m) : i.live ? '0' : '–'}</span></td>`;
+      <span class="cpts">${st ? fmt1(basePoints(st) * i.m) : i.live ? '0' : '–'}</span></td>`;
   }
   if (i.kind === 'hidden') return '<td class="cell hidden" title="Hidden until his game kicks off">🔒</td>';
   if (i.kind === 'empty') return '<td class="cell muted">—</td>';
@@ -487,21 +488,21 @@ function viewBoard() {
   return `<div class="tabs">${ROUNDS.map((r) => `<button data-boardround="${r}" class="${r === round ? 'on' : ''}">${ROUND_NAMES[r]}</button>`).join('')}</div>
     <div class="card">
       <div class="row"><h1 style="margin:0 0 6px">${ROUND_NAMES[round]} board</h1><div class="spacer"></div>
-        <button class="small board-tools ${S.compact ? 'primary' : 'ghost'}" data-act="compact">${S.compact ? '✓ Compact view' : 'Compact view'}</button></div>
+        <button class="small board-tools ${S.compact ? 'primary' : 'off'}" data-act="compact">${S.compact ? '✓ Compact view' : '▦ Compact view'}</button></div>
       ${gamesStrip(round)}
     </div>
     <div class="card scroll board board-table ${S.compact ? 'is-compact' : ''}">
       ${rows.length ? `<table>
-        <thead><tr><th class="sticky">Team</th>${SLOTS.map((s) => `<th>${s}</th>`).join('')}<th class="num">Rd</th><th class="num">Total</th></tr></thead>
+        <thead><tr><th class="sticky">Team</th>${SLOTS.map((s) => `<th>${s}</th>`).join('')}<th class="num rdcol">Rd</th><th class="num">Total</th></tr></thead>
         <tbody>${rows.map(({ e, s }) => `<tr class="${e.id === me ? 'me' : ''}">
           <td class="sticky"><a class="teamcell" href="#/team/${esc(e.id)}">${avatar(e.ownerName || e.teamName)}<span><b>${esc(e.teamName)}</b><small>${esc(e.ownerName || '')}</small></span></a></td>
           ${SLOTS.map((slot) => pickCell(e.id, s.lu, round, slot)).join('')}
-          <td class="num">${s.byRound[round] != null ? fmt(s.byRound[round]) : '–'}</td>
+          <td class="num rdcol">${s.byRound[round] != null ? fmt(s.byRound[round]) : '–'}</td>
           <td class="num"><b>${fmt(s.total)}</b></td></tr>`).join('')}
         </tbody></table>` : '<p class="muted">No teams yet.</p>'}
       <p class="muted small row">${multLegend()} <span>🔒 = hidden until that player's game kicks off. Your own row always shows your picks.</span></p>
     </div>
-    <div class="board-cards">
+    <div class="board-cards ${S.compact ? 'is-compact' : ''}">
       <div class="rotate-hint">📱↻ Turn your phone sideways for the full board table</div>
       ${rows.map(({ e, s, rank }) => `<div class="card bcard ${e.id === me ? 'me' : ''}">
         <a class="bhead" href="#/team/${esc(e.id)}"><span class="rank">${rank}</span>${avatar(e.ownerName || e.teamName)}
