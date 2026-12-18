@@ -330,3 +330,16 @@ tr.me td.cell.m1, tr.me td.cell.m2, tr.me td.cell.m3, tr.me td.cell.m4 { backgro
 .stats-table { width: 100%; }
 .stats-table td { vertical-align: top; }
 .stats-table td.num:first-child { width: 2.2em; }
+/* Board compact view: points only, team logo faded into the multiplier color. */
+.board-tools { margin-bottom: 6px; }
+@media (max-width: 720px) and (orientation: portrait) { .board-tools { display: none; } }
+.board.is-compact .sticky { min-width: 0; width: 130px; }
+.board.is-compact .teamcell .avatar { display: none; }
+.board.is-compact th, .board.is-compact td.num { padding-left: 4px; padding-right: 4px; }
+.board.is-compact table { min-width: 0; width: 100%; }
+.board.is-compact .cell { min-width: 52px; }
+.board .cell.compact, tr.me td.cell.compact { text-align: center; padding: 4px !important; height: 44px;
+  background: linear-gradient(color-mix(in srgb, var(--mbg) 76%, transparent), color-mix(in srgb, var(--mbg) 76%, transparent)),
+    var(--logo) center / 40px no-repeat, var(--mbg) !important; }
+.cell.compact .cpts { font-size: 17px; font-weight: 800; }
+.board.is-compact .teamcell small { display: none; }

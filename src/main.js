@@ -24,6 +24,7 @@ const app = document.getElementById('app');
 // Picks are stored per round per NFL team ("wildcard_KC"), so each bucket
 // locks and is revealed to everyone at that team's kickoff.
 const S = {
+  compact: !!localStorage.getItem('compactBoard'),
   user: null, authReady: false, isAdmin: false,
   season: null, players: new Map(), nflTeams: new Map(), stats: new Map(),
   revealed: {}, // round -> { uid: { TEAM: slots } }, copied at kickoff by the sync
@@ -458,8 +459,14 @@ function pickInfo(uid, lu, round, slot) {
   return { kind: 'pick', p, m, live,
     sub: `${esc(p.team)} · ×${m}${st ? ` · <b>${fmt(basePoints(st) * m)}</b>` : live ? '' : ' · 🔒'}` };
 }
+const teamLogo = (t) => `https://a.espncdn.com/i/teamlogos/nfl/500/${({ WAS: 'wsh' })[t] || String(t).toLowerCase()}.png`;
 function pickCell(uid, lu, round, slot) {
   const i = pickInfo(uid, lu, round, slot);
+  if (S.compact && i.kind === 'pick') {
+    const st = S.stats.get(`${round}_${i.p.id}`);
+    return `<td class="cell compact m${i.m} ${i.live ? '' : 'pending'}" style="--logo:url('${teamLogo(i.p.team)}')" title="${esc(i.p.name)} (${esc(i.p.pos)}, ${esc(i.p.team)}) · ×${i.m}">
+      <span class="cpts">${st ? fmt(basePoints(st) * i.m) : i.live ? '0' : '–'}</span></td>`;
+  }
   if (i.kind === 'hidden') return '<td class="cell hidden" title="Hidden until his game kicks off">🔒</td>';
   if (i.kind === 'empty') return '<td class="cell muted">—</td>';
   return `<td class="cell m${i.m} ${i.live ? '' : 'pending'}" title="${esc(i.p.name)} (${esc(i.p.pos)}, ${esc(i.p.team)}) · ×${i.m}">
@@ -479,10 +486,11 @@ function viewBoard() {
   const me = S.user.uid;
   return `<div class="tabs">${ROUNDS.map((r) => `<button data-boardround="${r}" class="${r === round ? 'on' : ''}">${ROUND_NAMES[r]}</button>`).join('')}</div>
     <div class="card">
-      <h1 style="margin:0 0 6px">${ROUND_NAMES[round]} board</h1>
+      <div class="row"><h1 style="margin:0 0 6px">${ROUND_NAMES[round]} board</h1><div class="spacer"></div>
+        <button class="small board-tools ${S.compact ? 'primary' : 'ghost'}" data-act="compact">${S.compact ? '✓ Compact view' : 'Compact view'}</button></div>
       ${gamesStrip(round)}
     </div>
-    <div class="card scroll board board-table">
+    <div class="card scroll board board-table ${S.compact ? 'is-compact' : ''}">
       ${rows.length ? `<table>
         <thead><tr><th class="sticky">Team</th>${SLOTS.map((s) => `<th>${s}</th>`).join('')}<th class="num">Rd</th><th class="num">Total</th></tr></thead>
         <tbody>${rows.map(({ e, s }) => `<tr class="${e.id === me ? 'me' : ''}">
@@ -853,6 +861,7 @@ document.addEventListener('click', async (ev) => {
       }
       case 'sync-now': await syncEspn(true); break;
       case 'install': if (installEvt) { installEvt.prompt(); await installEvt.userChoice; installEvt = null; render(); } break;
+      case 'compact': S.compact = !S.compact; localStorage.setItem('compactBoard', S.compact ? '1' : ''); render(); break;
       case 'install-hide': localStorage.setItem('installHidden', '1'); render(); break;
       case 'save-season':
         await setDoc(doc(db, seasonPath), {
