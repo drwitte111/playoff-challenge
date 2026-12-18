@@ -351,18 +351,18 @@ button.board-tools.off { background: rgba(59,130,246,.14); border: 1px solid rgb
 @media (max-width: 720px) {
   .board-table.is-compact { display: block; padding: 6px 2px; }
   .board-cards.is-compact { display: none; }
-  .board.is-compact table { border-spacing: 2px; }
-  .board.is-compact .sticky { width: 62px; max-width: 62px; padding: 2px 3px 2px 4px !important; }
-  .board.is-compact .teamcell b { font-size: 10.5px; line-height: 1.15; display: block; overflow-wrap: anywhere; -webkit-hyphens: auto; hyphens: auto; }
+  .board.is-compact table { border-spacing: 1px; }
+  .board.is-compact .sticky { width: 90px; max-width: 90px; padding: 2px 3px 2px 4px !important; }
+  .board.is-compact .teamcell b { font-size: 10.5px; line-height: 1.15; display: block; overflow-wrap: break-word; }
   .board.is-compact .rdcol { display: none; }
-  .board.is-compact .sticky, .board.is-compact tr.me td.sticky { box-shadow: -28px 0 0 var(--card), 2px 0 0 var(--card) !important; }
-  .board.is-compact tr.me td.sticky { box-shadow: inset 3px 0 0 var(--accent), -28px 0 0 var(--card), 2px 0 0 var(--card) !important; }
-  .board.is-compact .cell { min-width: 0; width: 30px; }
-  .board .cell.compact, tr.me td.cell.compact { padding: 1px !important; background-size: auto, 26px, auto !important; border-radius: 6px; }
-  .board.is-compact .cell.compact .cpts { font-size: 11.5px; letter-spacing: -.3px; }
-  .board.is-compact .cell.compact .cname { font-size: 8px; letter-spacing: -.3px; margin-bottom: 2px; }
+  .board.is-compact .sticky, .board.is-compact tr.me td.sticky { box-shadow: -28px 0 0 var(--card), 1px 0 0 var(--card) !important; }
+  .board.is-compact tr.me td.sticky { box-shadow: inset 3px 0 0 var(--accent), -28px 0 0 var(--card), 1px 0 0 var(--card) !important; }
+  .board.is-compact .cell { min-width: 0; width: 27px; }
+  .board .cell.compact, tr.me td.cell.compact { padding: 1px !important; background-size: auto, 24px, auto !important; border-radius: 5px; }
+  .board.is-compact .cell.compact .cpts { font-size: 10.5px; letter-spacing: -.4px; }
+  .board.is-compact .cell.compact .cname { font-size: 7.5px; letter-spacing: -.4px; margin-bottom: 2px; }
   .board .cell.compact, .board tr.me td.cell.compact { height: 40px; }
   .board.is-compact th { font-size: 9px; letter-spacing: 0; padding: 4px 1px; }
-  .board.is-compact td.num { font-size: 12px; padding: 0 2px; }
+  .board.is-compact td.num { font-size: 11px; padding: 0 1px; letter-spacing: -.3px; }
   .board.is-compact .row.small { display: none; }
 }
