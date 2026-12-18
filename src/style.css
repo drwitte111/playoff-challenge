@@ -322,3 +322,6 @@ tr.me td.cell.m1, tr.me td.cell.m2, tr.me td.cell.m3, tr.me td.cell.m4 { backgro
   h1 { font-size: 20px; }
   .tabs { margin-bottom: 10px; }
 }
+.stats-table { width: 100%; }
+.stats-table td { vertical-align: top; }
+.stats-table td.num:first-child { width: 2.2em; }
