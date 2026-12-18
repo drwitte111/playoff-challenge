@@ -53,6 +53,13 @@ test('user cannot set kickoff times', () =>
   assertFails(setDoc(doc(as('alice'), `${S}/public/teams`), { teams: {} })));
 test('user cannot edit the player pool', () =>
   assertFails(setDoc(doc(as('alice'), `${S}/public/players`), { players: {} })));
+test('admin saves and reads the GitHub key', async () => {
+  await assertSucceeds(setDoc(doc(as('admin'), 'secrets/github'), { token: 'x' }));
+  await assertSucceeds(getDoc(doc(as('admin'), 'secrets/github')));
+});
+test('players cannot read the GitHub key', () => assertFails(getDoc(doc(as('alice'), 'secrets/github'))));
+test('players cannot write the GitHub key', () => assertFails(setDoc(doc(as('alice'), 'secrets/github'), { token: 'y' })));
+test('signed-in users read the tracker status', () => assertSucceeds(getDoc(doc(as('alice'), `${S}/public/sync`))));
 test('signed-in users read the player pool', () => assertSucceeds(getDoc(doc(as('alice'), `${S}/public/players`))));
 
 // Locking per player game

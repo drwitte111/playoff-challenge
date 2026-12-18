@@ -33,6 +33,12 @@ service cloud.firestore {
         && slotOk(slots, 'TE2', team) && slotOk(slots, 'FLEX', team);
     }
 
+    // Admin-only settings, e.g. secrets/github { token } used by the Admin tab's
+    // "Start tracker" button to start the ESPN sync workflow.
+    match /secrets/{docId} {
+      allow read, write: if isAdmin();
+    }
+
     // Admin list: managed in the Firebase console only.
     match /admins/{uid} {
       allow read: if signedIn() && request.auth.uid == uid;

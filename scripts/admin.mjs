@@ -14,7 +14,7 @@
 //                                                    everyone's picks (keeps real entries), load players, Wild Card round,
 //                                                    8 fake teams with Wild Card lineups (no kickoffs or stats yet)
 //   node scripts/admin.mjs sync-espn [--watch [secs]] pull kickoff times and box-score stats from ESPN (once, or every N seconds)
-//   node scripts/admin.mjs sync-espn --watch 10 --until-idle   what GitHub runs: every 10 s while a game is on or
+//   node scripts/admin.mjs sync-espn --watch 10 [--until-idle]  what GitHub runs (manual starts leave out --until-idle): every 10 s while a game is on or
 //                                                    starts within 1 h 45 min, then exits (max ~5.6 h per run)
 //   node scripts/admin.mjs sync-espn --week 14 --round wildcard   replay a past regular-season week as a round (sims)
 //   node scripts/admin.mjs sim-next-round [TEAM,TEAM] move the sim to the next round: fake teams keep ~half their
@@ -321,8 +321,17 @@ async function watchEspn(secs, untilIdle) {
   listen(db.collection(`seasons/${SEASON}/entries`), (q) => { live.uids = q.docs.map((d) => d.id); });
   await Promise.all(ready);
   const finals = new Map(), start = Date.now(), maxMs = 5.6 * 3600e3;
-  let idleRuns = 0, n = 0;
-  console.log(`Watching ESPN every ${secs}s${untilIdle ? ' until no game is on or about to start' : ''}`);
+  let idleRuns = 0, n = 0, lastBeat = 0, detail = 'checking ESPN…';
+  console.log(`Watching ESPN every ${secs}s${untilIdle ? ' until no game is on or about to start' : ' (manual: stays on until stopped)'}`);
+  // Heartbeat in public/sync so the Admin tab can show whether the tracker is running.
+  const env = process.env, statusRef = PUB('sync');
+  const run = env.GITHUB_RUN_ID ? { runId: env.GITHUB_RUN_ID, runUrl: `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}` } : { runId: null, runUrl: null };
+  const mode = untilIdle ? 'auto' : 'manual';
+  await statusRef.set({ state: 'running', mode, startedAt: Timestamp.now(), heartbeatAt: Timestamp.now(), detail, ...run });
+  const stop = async (reason) => {
+    try { await statusRef.set({ state: 'stopped', stoppedAt: Timestamp.now(), heartbeatAt: Timestamp.now(), reason, mode, ...run }, { merge: true }); } catch {}
+  };
+  for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, async () => { await stop('stopped'); process.exit(0); });
   for (;;) {
     let r = null;
     try {
@@ -337,12 +346,18 @@ async function watchEspn(secs, untilIdle) {
       if (r.stats || r.kickoffs || ++n % 30 === 1) {
         console.log(`${new Date().toISOString()} ${r.round || 'no round'} · ${r.games.filter((g) => g.state === 'in').map((g) => `${g.name} ${g.detail}`).join(', ') || 'no live games'} · stats ${r.stats} kickoffs ${r.kickoffs}`);
       }
-    } catch (e) { console.error(new Date().toISOString(), e.message); }
+      const liveGames = r.games.filter((g) => g.state === 'in').map((g) => `${g.name} ${g.detail}`);
+      detail = liveGames.join(' · ') || (r.active ? 'game starting soon' : 'no game on');
+    } catch (e) { console.error(new Date().toISOString(), e.message); detail = `error: ${e.message}`; }
+    if (Date.now() - lastBeat >= 30e3) {
+      lastBeat = Date.now();
+      await statusRef.set({ state: 'running', heartbeatAt: Timestamp.now(), detail }, { merge: true }).catch(() => {});
+    }
     if (untilIdle) {
       idleRuns = r && !r.active ? idleRuns + 1 : 0;
-      if (idleRuns >= 3) { console.log('No game on or starting soon; stopping.'); return; }
-      if (Date.now() - start > maxMs) { console.log('Time limit for this run; the next scheduled run continues.'); return; }
+      if (idleRuns >= 3) { console.log('No game on or starting soon; stopping.'); await stop('no game on or starting soon'); return; }
     }
+    if (Date.now() - start > maxMs) { console.log('Time limit for this run; the next scheduled run continues.'); await stop('time limit (about 5½ h)'); return; }
     await new Promise((res) => setTimeout(res, secs * 1000));
   }
 }
