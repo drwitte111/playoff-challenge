@@ -600,18 +600,19 @@ function viewLineup() {
   const draft = draftFor(round);
   const preview = { ...lu, [round]: { slots: draft } };
   const used = new Set(Object.values(draft).filter(Boolean));
-  const ri = ROUNDS.indexOf(round);
+  const ri = ROUNDS.indexOf(round), cri = ROUNDS.indexOf(currentRound());
   const available = [...S.players.values()].filter((p) => teamAlive(p.team, round) && !started(p.team, round))
     .sort((a, b) => a.team.localeCompare(b.team) || a.name.localeCompare(b.name));
-  const allLocked = roundAllStarted(round) && roundTeams(round).length > 0;
+  const allLocked = (roundAllStarted(round) && roundTeams(round).length > 0) || ri < cri; // past rounds are read-only
 
   const slotRows = SLOTS.map((slot) => {
     const pid = draft[slot];
     const p = pid && S.players.get(pid);
     const m = pid ? multiplierFor(preview, slot, ri) : 0;
     const lockedSlot = p && saved[slot] === pid && started(p.team, round);
-    if (lockedSlot || (allLocked && !pid)) {
-      return `<div class="slot"><b>${slot}</b><span>${p ? `🔒 ${esc(p.name)} <span class="muted small">${esc(p.team)} · kicked off</span>` : '<span class="muted">— (all games started)</span>'}</span><span class="mult">${multBadge(m)}</span></div>`;
+    if (lockedSlot || ri < cri || (allLocked && !pid)) {
+      const note = ri < cri ? 'round over' : 'kicked off';
+      return `<div class="slot"><b>${slot}</b><span>${p ? `🔒 ${esc(p.name)} <span class="muted small">${esc(p.team)} · ${note}</span>` : `<span class="muted">— ${ri < cri ? '(empty)' : '(all games started)'}</span>`}</span><span class="mult">${multBadge(m)}</span></div>`;
     }
     const opts = available.filter((x) => SLOT_POSITIONS[slot].includes(x.pos) && (x.id === pid || !used.has(x.id)))
       .map((x) => {
@@ -632,8 +633,12 @@ function viewLineup() {
         <button data-act="rename" class="small">Rename</button><div class="spacer"></div>
         <a class="small" href="#/team/${esc(me)}">View scores →</a></div>
     </div>
-    <div class="tabs">${ROUNDS.map((r) => `<button data-round="${r}" class="${r === round ? 'on' : ''}">${ROUND_NAMES[r]}</button>`).join('')}</div>
-    <div class="card">
+    <div class="tabs">${ROUNDS.map((r, i) => `<button data-round="${r}" class="${r === round ? 'on' : ''} ${i > cri ? 'future' : ''}">${i > cri ? '🔒 ' : ''}${ROUND_NAMES[r]}</button>`).join('')}</div>
+    ${ri > cri ? `<div class="card">
+      <h2 style="margin:0">${ROUND_NAMES[round]} lineup</h2>
+      <p>🔒 Opens when the last ${ROUND_NAMES[ROUNDS[ri - 1]]} game ends.</p>
+      <p class="muted small">When it opens, your players whose teams won are moved in automatically, so they keep their multiplier. You can still swap any of them.</p>
+    </div>` : `<div class="card">
       <h2 style="margin:0">${ROUND_NAMES[round]} lineup</h2>
       ${round === currentRound() ? '' : gamesStrip(round)}
       ${!S.players.size ? '<p class="muted">The commissioner hasn\'t loaded players yet.</p>' : ''}
@@ -642,8 +647,8 @@ function viewLineup() {
         <span class="muted small">${used.size}/8 picked${hasSaved ? '' : ' · not saved yet'}${dirty && hasSaved ? ' · unsaved changes' : ''}</span>
         <div class="spacer"></div>
         <button class="primary" data-act="save-lineup" ${dirty ? '' : 'disabled'}>Save lineup</button></div>
-      <p class="muted small">Each player locks when his game kicks off — you can still change players whose games haven't started. Keep a player from last round to raise his multiplier (×1 → ×4).</p>`}
-    </div>`;
+      <p class="muted small">Each player locks when his game kicks off — you can still change players whose games haven't started. Keep a player from last round to raise his multiplier (×1 → ×4).${ri > 0 ? ' Players whose teams won last round were moved in for you; swap any you like.' : ''}</p>`}
+    </div>`}`;
 }
 
 // Every player with a recorded stat line in a round, ranked by base points within his position.

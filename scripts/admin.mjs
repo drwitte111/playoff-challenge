@@ -19,6 +19,7 @@
 //   node scripts/admin.mjs sync-espn --week 14 --round wildcard   replay a past regular-season week as a round (sims)
 //   node scripts/admin.mjs sim-next-round [TEAM,TEAM] move the sim to the next round: fake teams keep ~half their
 //                                                    players (x2) and get 2-3 from the listed teams
+//   node scripts/admin.mjs advance-round [--year Y]   finish the round if all its games are final (automatic during sync)
 //   node scripts/admin.mjs reveal                     copy picks of teams that kicked off into the live docs
 //   node scripts/admin.mjs migrate-v2                 move players/nflTeams/stats collections into bundled docs
 //   node scripts/admin.mjs add-team <TEAM>            add a team's QB/RB/WR/TE from its ESPN roster
@@ -28,7 +29,7 @@ import { initializeApp, applicationDefault } from 'firebase-admin/app';
 import { getFirestore, Timestamp, FieldValue } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 import { nameToEmail, normalizeName, pinToPassword, validPin } from '../src/names.js';
-import { syncOnce, playerSlug } from '../src/espn.js';
+import { syncOnce, playerSlug, fetchWeek, ROUND_WEEKS } from '../src/espn.js';
 
 const PROJECT = process.env.FIREBASE_PROJECT || 'playoff-challenge-edb89';
 const SEASON = process.env.SEASON_ID || '2026-27';
@@ -190,6 +191,12 @@ if (cmd === 'init-season') {
   console.log(`Revealed ${await revealStarted(await getTeams())} team-rounds`);
 } else if (cmd === 'migrate-v2') {
   await migrateV2();
+} else if (cmd === 'advance-round') {
+  // Finish the current round now if all its games are final (normally automatic).
+  // --year 2025 uses that season's real playoff results (testing).
+  const i = args.indexOf('--year');
+  if (i >= 0) await advanceRounds(null, args[i + 1]);
+  else await advanceRounds((await syncOnce({ currentRound: 'wildcard', players: [], stats: new Map(), kickoffMs: () => null, writeKickoff: () => {}, writeStat: () => {} })));
 } else if (cmd === 'clear-test') {
   const qs = await db.collection(`seasons/${SEASON}/entries`).where('test', '==', true).get();
   for (const d of qs.docs) await db.recursiveDelete(d.ref);
@@ -344,6 +351,7 @@ async function watchEspn(secs, untilIdle) {
       });
       await out.flush();
       await revealStarted(live.teams, live.revealed, live.uids);
+      await advanceRounds(r);
       if (r.stats || r.kickoffs || ++n % 30 === 1) {
         console.log(`${new Date().toISOString()} ${r.round || 'no round'} · ${r.games.filter((g) => g.state === 'in').map((g) => `${g.name} ${g.detail}`).join(', ') || 'no live games'} · stats ${r.stats} kickoffs ${r.kickoffs}`);
       }
@@ -363,6 +371,55 @@ async function watchEspn(secs, untilIdle) {
   }
 }
 
+// ---- round advance ----
+// A round is over when every game in its playoff week is final. Then: the losers are out,
+// the pool moves to the next round, and each lineup's players whose teams are still alive
+// are copied into the next round (they keep their multiplier; people can still change them).
+async function finishRound(round, games) {
+  const next = ROUNDS[ROUNDS.indexOf(round) + 1];
+  const losers = games.map((g) => g.teams.find((t) => t !== g.winner)).filter(Boolean);
+  if (losers.length) await PUB('teams').set({ teams: Object.fromEntries(losers.map((t) => [t, { eliminatedRound: round }])) }, { merge: true });
+  const out = new Set([...(await getTeams()).entries()].filter(([, t]) => t.eliminatedRound).map(([k]) => k));
+  let carried = 0, people = 0;
+  if (next) {
+    for (const e of (await db.collection(`seasons/${SEASON}/entries`).get()).docs) {
+      const picks = (await e.ref.collection('picks').get()).docs;
+      if (picks.some((d) => d.id.startsWith(`${next}_`))) continue; // already has next-round picks
+      const buckets = {};
+      for (const d of picks.filter((x) => x.id.startsWith(`${round}_`))) {
+        const team = d.id.split('_')[1];
+        if (out.has(team)) continue;
+        for (const [slot, pid] of Object.entries(d.data().slots || {})) (buckets[team] ??= {})[slot] = pid;
+      }
+      for (const [team, slots] of Object.entries(buckets)) {
+        await e.ref.collection('picks').doc(`${next}_${team}`).set({ slots, updatedAt: Timestamp.now() });
+        carried += Object.keys(slots).length;
+      }
+      if (Object.keys(buckets).length) people++;
+    }
+    await db.doc(`seasons/${SEASON}`).set({ currentRound: next }, { merge: true });
+  } else {
+    await db.doc(`seasons/${SEASON}`).set({ seasonOver: true }, { merge: true });
+  }
+  console.log(`${round} finished: out ${losers.join(', ') || '(none)'}; ${next ? `now ${next}; carried ${carried} players for ${people} people` : 'season over'}`);
+}
+// Called after each sync: finish the current round once all its games are final, and catch
+// up if ESPN has already moved on to a later round.
+async function advanceRounds(week, year = null) {
+  if (!week?.postseason && !year) return;
+  for (let guard = 0; guard < 4; guard++) {
+    const season = (await db.doc(`seasons/${SEASON}`).get()).data() || {};
+    const cur = season.currentRound || 'wildcard';
+    if (season.seasonOver) return;
+    if (!year && ROUNDS.indexOf(cur) > ROUNDS.indexOf(week.round)) return;
+    const games = !year && cur === week.round ? week.allGames : (await fetchWeek(null, ROUND_WEEKS[cur], 3, year)).games;
+    const real = games.filter((g) => g.teams.length === 2 && !g.teams.includes('TBD'));
+    if (!real.length || real.some((g) => g.state !== 'post' || !g.winner)) return;
+    await finishRound(cur, real);
+    if (year) return;
+  }
+}
+
 async function syncEspn(weekNumber = null, roundOverride = null) {
   if (roundOverride && !ROUNDS.includes(roundOverride)) throw new Error(`unknown round ${roundOverride}`);
   const season = (await db.doc(`seasons/${SEASON}`).get()).data() || {};
@@ -375,6 +432,7 @@ async function syncEspn(weekNumber = null, roundOverride = null) {
   });
   await out.flush();
   await revealStarted(await getTeams());
+  if (!weekNumber) await advanceRounds(r);
   console.log(`${new Date().toISOString()} round=${r.round} (week ${r.week}${r.postseason ? ', postseason' : ''}) games=${r.games.length} kickoffs=${r.kickoffs} stats=${r.stats}`
     + r.games.filter((g) => g.state !== 'pre').map((g) => `\n  ${g.name}: ${g.detail}`).join(''));
 }

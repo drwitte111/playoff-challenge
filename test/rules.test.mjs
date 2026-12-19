@@ -60,6 +60,10 @@ test('admin saves and reads the GitHub key', async () => {
 test('players cannot read the GitHub key', () => assertFails(getDoc(doc(as('alice'), 'secrets/github'))));
 test('players cannot write the GitHub key', () => assertFails(setDoc(doc(as('alice'), 'secrets/github'), { token: 'y' })));
 test('signed-in users read the tracker status', () => assertSucceeds(getDoc(doc(as('alice'), `${S}/public/sync`))));
+test('cannot set next round’s lineup before it opens', () =>
+  assertFails(setDoc(doc(as('alice'), pick('alice', 'divisional_PHI')), phiPick)));
+test('cannot clear next round’s picks before it opens', () =>
+  assertFails(deleteDoc(doc(as('bob'), pick('bob', 'divisional_PHI')))));
 test('signed-in users read the player pool', () => assertSucceeds(getDoc(doc(as('alice'), `${S}/public/players`))));
 
 // Locking per player game

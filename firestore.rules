@@ -88,19 +88,22 @@ service cloud.firestore {
           function round() { return pickId.split('_')[0]; }
           function team() { return pickId.split('_')[1]; }
           function owner() { return signedIn() && request.auth.uid == uid; }
+          // Only the current round's lineup can be changed; the next round opens
+          // when the last game of this one ends (the ESPN sync advances it).
+          function isCurrent() { return round() == season(sid).get('currentRound', 'wildcard'); }
 
           allow list: if owner() || isAdmin();
           allow get: if signedIn() && validRound(round())
             && (owner() || isAdmin() || kickedOff(sid, round(), team()));
           allow create, update: if validRound(round()) && (isAdmin() || (
-            owner()
+            owner() && isCurrent()
             && exists(/databases/$(database)/documents/seasons/$(sid)/entries/$(uid))
             && !kickedOff(sid, round(), team())
             && request.resource.data.keys().hasOnly(['slots', 'updatedAt'])
             && slotsOk(request.resource.data.slots, team())
           ));
           allow delete: if validRound(round())
-            && (isAdmin() || (owner() && !kickedOff(sid, round(), team())));
+            && (isAdmin() || (owner() && isCurrent() && !kickedOff(sid, round(), team())));
         }
       }
     }

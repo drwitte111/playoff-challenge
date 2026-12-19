@@ -7,6 +7,7 @@ const BASE = 'https://site.api.espn.com/apis/site/v2/sports/football/nfl';
 export const PASSING_TDS_COUNT = true;
 // Postseason week number -> round (week 4 is the Pro Bowl).
 const POSTSEASON_WEEKS = { 1: 'wildcard', 2: 'divisional', 3: 'conference', 5: 'superbowl' };
+export const ROUND_WEEKS = { wildcard: 1, divisional: 2, conference: 3, superbowl: 5 };
 
 export const playerSlug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 // "Kenneth Walker III" / "Kenneth Walker" and "A.J. Brown" / "AJ Brown" match.
@@ -23,8 +24,10 @@ async function getJson(url) {
 // `fallbackRound` (the season's current round) otherwise, so a regular-season
 // week can stand in for a round when testing.
 // Pass `week` (regular season) to read a past week instead of the current one.
-export async function fetchWeek(fallbackRound, week = null) {
-  const d = await getJson(week ? `${BASE}/scoreboard?seasontype=2&week=${week}` : `${BASE}/scoreboard`);
+// seasonType 3 reads a playoff week (1 Wild Card, 2 Divisional, 3 Conference, 5 Super Bowl);
+// year picks a past season (sims/tests).
+export async function fetchWeek(fallbackRound, week = null, seasonType = 2, year = null) {
+  const d = await getJson(week ? `${BASE}/scoreboard?seasontype=${seasonType}&week=${week}${year ? `&dates=${year}` : ''}` : `${BASE}/scoreboard`);
   const post = d.season?.type === 3;
   // Regular-season games only count when a past week is replayed on purpose (sims: --week N --round R).
   const round = post ? POSTSEASON_WEEKS[d.week?.number] || null : week ? fallbackRound : null;
@@ -35,6 +38,7 @@ export async function fetchWeek(fallbackRound, week = null) {
     state: e.status?.type?.state, // pre | in | post
     detail: e.status?.type?.shortDetail || '',
     teams: (e.competitions?.[0]?.competitors || []).map((c) => c.team.abbreviation),
+    winner: (e.competitions?.[0]?.competitors || []).find((c) => c.winner)?.team.abbreviation || null,
   }));
   return { round, postseason: post, week: d.week?.number, games };
 }
@@ -109,7 +113,7 @@ const FIELDS = ['passYds', 'rushYds', 'rec', 'recYds', 'td', 'turnovers'];
 export const FINAL_CHECKS = 5;
 export async function syncOnce({ currentRound, players, kickoffMs, opponentOf = () => null, stats, writeKickoff, writeStat, weekNumber = null, finals = null }) {
   const week = await fetchWeek(currentRound, weekNumber);
-  const res = { round: week.round, week: week.week, postseason: week.postseason, kickoffs: 0, stats: 0, games: [] };
+  const res = { round: week.round, week: week.week, postseason: week.postseason, kickoffs: 0, stats: 0, games: [], allGames: week.games };
   if (!week.round) return res;
   const poolTeams = new Set(players.map((p) => p.team));
   for (const g of week.games) {
