@@ -291,6 +291,13 @@ window.addEventListener('hashchange', () => { S.msg = null; render(true); });
 
 let raf = 0, pending = false;
 document.addEventListener('focusout', () => setTimeout(() => { if (pending) render(); }, 0));
+// iPhone: after a dropdown picker or keyboard closes, Safari can keep the shrunken screen
+// height, leaving the bottom tab bar floating mid-screen until the next scroll. A 1px scroll
+// nudge makes it re-measure.
+function nudgeViewport() { const x = scrollX, y = scrollY; scrollTo(x, y + 1); scrollTo(x, y); }
+document.addEventListener('focusout', () => { setTimeout(nudgeViewport, 80); setTimeout(nudgeViewport, 500); });
+window.visualViewport?.addEventListener('resize', () => setTimeout(nudgeViewport, 80));
+addEventListener('pageshow', () => setTimeout(nudgeViewport, 80));
 function render(force = false) {
   if (force) { cancelAnimationFrame(raf); raf = 0; draw(true); return; }
   if (!raf) raf = requestAnimationFrame(() => { raf = 0; draw(false); });
