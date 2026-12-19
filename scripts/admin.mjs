@@ -170,10 +170,11 @@ if (cmd === 'init-season') {
   const POS = { QB: 'QB', RB: 'RB', FB: 'RB', WR: 'WR', TE: 'TE' };
   const add = {}; let n = 0;
   for (const g of (await r.json()).athletes || []) {
-    if (g.position !== 'offense') continue;
+    if (!['offense', 'injuredReserveOrOut'].includes(g.position)) continue; // injured may return for the playoffs
     for (const a of g.items) {
       const pos = POS[a.position?.abbreviation];
-      if (!pos || (a.status?.type && a.status.type !== 'active')) continue;
+      // Active and injured players (they may be back for the playoffs); not practice squad.
+      if (!pos || (a.status?.type && !['active', 'day-to-day'].includes(a.status.type))) continue;
       add[playerSlug(`${a.displayName}-${T}`)] = { name: a.displayName, pos, team: T }; n++;
     }
   }
