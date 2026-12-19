@@ -26,7 +26,8 @@ async function getJson(url) {
 export async function fetchWeek(fallbackRound, week = null) {
   const d = await getJson(week ? `${BASE}/scoreboard?seasontype=2&week=${week}` : `${BASE}/scoreboard`);
   const post = d.season?.type === 3;
-  const round = post ? POSTSEASON_WEEKS[d.week?.number] || null : fallbackRound;
+  // Regular-season games only count when a past week is replayed on purpose (sims: --week N --round R).
+  const round = post ? POSTSEASON_WEEKS[d.week?.number] || null : week ? fallbackRound : null;
   const games = (d.events || []).map((e) => ({
     id: e.id,
     name: e.shortName,
