@@ -38,12 +38,12 @@ service cloud.firestore {
     // bucket" means no player twice in a lineup.
     function slotsOk(sid, slots, team) {
       let pool = get(/databases/$(database)/documents/seasons/$(sid)/public/players).data.get('players', {});
-      return slots.keys().hasOnly(['QB', 'RB1', 'RB2', 'WR1', 'WR2', 'TE1', 'TE2', 'FLEX', 'K', 'DEF'])
+      return slots.keys().hasOnly(['QB', 'RB1', 'RB2', 'WR1', 'WR2', 'TE', 'FLEX', 'K', 'DEF'])
         && slots.values().toSet().size() == slots.size()
         && slotOk(slots, 'QB', team, pool, ['QB'])
         && slotOk(slots, 'RB1', team, pool, ['RB']) && slotOk(slots, 'RB2', team, pool, ['RB'])
         && slotOk(slots, 'WR1', team, pool, ['WR']) && slotOk(slots, 'WR2', team, pool, ['WR'])
-        && slotOk(slots, 'TE1', team, pool, ['TE']) && slotOk(slots, 'TE2', team, pool, ['TE'])
+        && slotOk(slots, 'TE', team, pool, ['TE'])
         && slotOk(slots, 'FLEX', team, pool, ['RB', 'WR', 'TE'])
         && slotOk(slots, 'K', team, pool, ['K']) && slotOk(slots, 'DEF', team, pool, ['DEF']);
     }
@@ -97,7 +97,7 @@ service cloud.firestore {
         allow delete: if isAdmin();
 
         // Picks are stored per round per NFL team: doc id "<round>_<TEAM>",
-        // e.g. "wildcard_KC" = { slots: { QB: "patrick-mahomes-kc", TE1: ... } }.
+        // e.g. "wildcard_KC" = { slots: { QB: "patrick-mahomes-kc", TE: ... } }.
         // Each bucket locks and is revealed at that team's kickoff; once the
         // round is over, every bucket of that round is public.
         match /picks/{pickId} {

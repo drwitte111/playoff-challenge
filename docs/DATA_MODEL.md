@@ -33,7 +33,7 @@ seasons/{seasonId}                            # e.g. "2026-27"
     teamName, ownerName, createdAt, test?: true
 
     picks/{round}_{TEAM}                      # e.g. "divisional_KC": that team's players in the lineup
-      slots: { QB?, RB1?, ..., FLEX?, K?, DEF? }   # playerIds (ids end in "-<team>")
+      slots: { QB?, RB1?, RB2?, WR1?, WR2?, TE?, FLEX?, K?, DEF? }   # playerIds (ids end in "-<team>")
       updatedAt
 ```
 

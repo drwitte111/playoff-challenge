@@ -415,7 +415,7 @@ function viewSignedOut() {
     <img class="hero-badge" src="icons/lxi-192.png" alt="" />
     <div class="eyebrow">${esc(SEASON_ID)} Playoffs</div>
     <h1>NFL Playoff Challenge</h1>
-    <p class="muted">Pick ${LINEUP_SIZE} each playoff round: 8 players, a kicker and a defense. Keep them through the playoffs to multiply their points. Standings update live.</p>
+    <p class="muted">Pick ${LINEUP_SIZE} each playoff round: 7 players, a kicker and a defense. Keep them through the playoffs to multiply their points. Standings update live.</p>
     <div class="tabs" style="justify-content:center">
       <button data-act="mode-in" class="${up ? '' : 'on'}">Sign in</button>
       <button data-act="mode-up" class="${up ? 'on' : ''}">First time here</button>
@@ -768,7 +768,7 @@ function viewStats() {
 function viewRules() {
   return `<div class="card">
     <h1>Rules</h1>
-    <h2>Roster</h2><p>Each round: 1 QB, 2 RB, 2 WR, 2 TE, 1 Flex (RB/WR/TE), 1 Kicker, 1 Defense.</p>
+    <h2>Roster</h2><p>Each round: 1 QB, 2 RB, 2 WR, 1 TE, 1 Flex (RB/WR/TE), 1 Kicker, 1 Defense.</p>
     <h2>Lineup lock</h2><p>Each player locks when his game kicks off. Until then you can swap him out. Other people's picks are revealed player by player as their games start.</p>
     <h2>Multiplier</h2><p>A player, kicker or defense kept in your lineup in consecutive rounds earns ×1 in the first round, then ×2, ×3, ×4. Replace him and the multiplier resets to ×1.</p>
     <p>Teams with a Wild Card bye can be picked that week: they score nothing then, and start the Divisional round at ×2.</p>
