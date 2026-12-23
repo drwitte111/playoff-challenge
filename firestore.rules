@@ -38,13 +38,14 @@ service cloud.firestore {
     // bucket" means no player twice in a lineup.
     function slotsOk(sid, slots, team) {
       let pool = get(/databases/$(database)/documents/seasons/$(sid)/public/players).data.get('players', {});
-      return slots.keys().hasOnly(['QB', 'RB1', 'RB2', 'WR1', 'WR2', 'TE1', 'TE2', 'FLEX'])
+      return slots.keys().hasOnly(['QB', 'RB1', 'RB2', 'WR1', 'WR2', 'TE1', 'TE2', 'FLEX', 'K', 'DEF'])
         && slots.values().toSet().size() == slots.size()
         && slotOk(slots, 'QB', team, pool, ['QB'])
         && slotOk(slots, 'RB1', team, pool, ['RB']) && slotOk(slots, 'RB2', team, pool, ['RB'])
         && slotOk(slots, 'WR1', team, pool, ['WR']) && slotOk(slots, 'WR2', team, pool, ['WR'])
         && slotOk(slots, 'TE1', team, pool, ['TE']) && slotOk(slots, 'TE2', team, pool, ['TE'])
-        && slotOk(slots, 'FLEX', team, pool, ['RB', 'WR', 'TE']);
+        && slotOk(slots, 'FLEX', team, pool, ['RB', 'WR', 'TE'])
+        && slotOk(slots, 'K', team, pool, ['K']) && slotOk(slots, 'DEF', team, pool, ['DEF']);
     }
 
     // Admin-only settings, e.g. secrets/github { token } used by the Admin tab's

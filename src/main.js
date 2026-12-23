@@ -9,7 +9,7 @@ import {
   collection, doc, onSnapshot, getDoc, getDocFromCache, setDoc, deleteDoc, updateDoc, serverTimestamp, Timestamp, writeBatch,
   deleteField, disableNetwork, enableNetwork, FieldPath, arrayUnion,
 } from 'firebase/firestore';
-import { ROUNDS, SLOTS, SLOT_POSITIONS, basePoints, multiplierFor } from './scoring.js';
+import { ROUNDS, SLOTS, SLOT_POSITIONS, POSITIONS, basePoints, multiplierFor } from './scoring.js';
 import { syncOnce } from './espn.js';
 
 const ROUND_NAMES = { wildcard: 'Wild Card', divisional: 'Divisional', conference: 'Conference', superbowl: 'Super Bowl' };
@@ -17,6 +17,10 @@ const STAT_FIELDS = [
   ['passYds', 'Pass Yds'], ['rushYds', 'Rush Yds'], ['rec', 'Rec'], ['recYds', 'Rec Yds'],
   ['td', 'TD'], ['turnovers', 'INT/Fum'],
 ];
+const K_FIELDS = [['xp', 'XP made'], ['xpMiss', 'XP missed'], ['fg', 'FG made'], ['fgYds', 'FG yds (total)'], ['fgMiss19', 'FG miss <20']];
+const DEF_FIELDS = [['sacks', 'Sacks'], ['defInt', 'INT'], ['fumRec', 'Fum rec'], ['ff', 'Forced fum'], ['safety', 'Safety'],
+  ['blk', 'Blocked'], ['dstTd', 'TD'], ['ptsAllowed', 'Pts allowed'], ['ydsAllowed', 'Yds allowed']];
+const LINEUP_SIZE = SLOTS.length;
 const seasonPath = `seasons/${SEASON_ID}`;
 const app = document.getElementById('app');
 
@@ -77,6 +81,9 @@ function until(d) {
   return h >= 48 ? `${Math.floor(h / 24)} days` : h ? `${h}h ${m}m` : `${m}m`;
 }
 const shortName = (name) => { const p = name.split(' '); return p.length > 1 ? `${p[0][0]}. ${p.slice(1).join(' ')}` : name; };
+// A team defense reads "BUF D/ST" (board) or "BUF D" (compact) rather than a shortened name.
+const shortOf = (p) => (p.pos === 'DEF' ? `${p.team} D/ST` : shortName(p.name));
+const tinyOf = (p) => (p.pos === 'DEF' ? `${p.team} D` : tinyName(p.name));
 function flash(text, ok = true) { S.msg = { text, ok }; render(true); setTimeout(() => { if (S.msg?.text === text) { S.msg = null; render(); } }, 4000); }
 const toast = document.createElement('div'); toast.id = 'toast'; document.body.appendChild(toast);
 function renderToast() {
@@ -408,7 +415,7 @@ function viewSignedOut() {
     <img class="hero-badge" src="icons/lxi-192.png" alt="" />
     <div class="eyebrow">${esc(SEASON_ID)} Playoffs</div>
     <h1>NFL Playoff Challenge</h1>
-    <p class="muted">Pick 8 players each playoff round. Keep them through the playoffs to multiply their points. Standings update live.</p>
+    <p class="muted">Pick ${LINEUP_SIZE} each playoff round: 8 players, a kicker and a defense. Keep them through the playoffs to multiply their points. Standings update live.</p>
     <div class="tabs" style="justify-content:center">
       <button data-act="mode-in" class="${up ? '' : 'on'}">Sign in</button>
       <button data-act="mode-up" class="${up ? 'on' : ''}">First time here</button>
@@ -479,7 +486,7 @@ function viewStandings() {
     </tr>`).join('');
   const mine = S.entries.get(me);
   return `${installCard()}${seasonBanner()}
-    ${!mine && S.season?.entryOpen ? `<div class="card cta row"><div><b>You're not in yet.</b><div class="muted small">Pick a team name and your 8 players.</div></div><div class="spacer"></div><a class="btn primary" href="#/lineup">Join the pool</a></div>` : ''}
+    ${!mine && S.season?.entryOpen ? `<div class="card cta row"><div><b>You're not in yet.</b><div class="muted small">Pick a team name and your lineup.</div></div><div class="spacer"></div><a class="btn primary" href="#/lineup">Join the pool</a></div>` : ''}
     ${podium}
     <div class="card scroll">
       <div class="row"><h2 class="h">Standings</h2><div class="spacer"></div><a href="#/board" class="link">Everyone's picks →</a></div>
@@ -513,19 +520,19 @@ function pickCell(uid, lu, round, slot) {
   if (S.compact && i.kind === 'pick') {
     const st = S.stats.get(`${round}_${i.p.id}`);
     return `<td class="cell compact m${i.m} ${i.live ? '' : 'pending'}" style="--logo:url('${teamLogo(i.p.team)}')" title="${esc(i.p.name)} (${esc(i.p.pos)}, ${esc(i.p.team)}) · ×${i.m}">
-      <span class="cname">${esc(tinyName(i.p.name))}</span><span class="cpts">${st ? fmt1(basePoints(st) * i.m) : i.live ? '0' : '–'}</span></td>`;
+      <span class="cname">${esc(tinyOf(i.p))}</span><span class="cpts">${st ? fmt1(basePoints(st) * i.m) : i.live ? '0' : '–'}</span></td>`;
   }
   if (i.kind === 'hidden') return '<td class="cell hidden" title="Hidden until his game kicks off">🔒</td>';
   if (i.kind === 'empty') return '<td class="cell muted">—</td>';
   return `<td class="cell m${i.m} ${i.live ? '' : 'pending'}" title="${esc(i.p.name)} (${esc(i.p.pos)}, ${esc(i.p.team)}) · ×${i.m}">
-    <div class="pname">${esc(shortName(i.p.name))}</div><div class="psub">${i.sub}</div></td>`;
+    <div class="pname">${esc(shortOf(i.p))}</div><div class="psub">${i.sub}</div></td>`;
 }
 function pickChip(uid, lu, round, slot) {
   const i = pickInfo(uid, lu, round, slot);
   const label = `<span class="chip-slot">${slot}</span>`;
   if (i.kind === 'hidden') return `<div class="chip hidden">${label}<span class="pname">🔒</span></div>`;
   if (i.kind === 'empty') return `<div class="chip empty">${label}<span class="pname">—</span></div>`;
-  return `<div class="chip m${i.m} ${i.live ? '' : 'pending'}">${label}<span class="pname">${esc(shortName(i.p.name))}</span><span class="psub">${i.sub}</span></div>`;
+  return `<div class="chip m${i.m} ${i.live ? '' : 'pending'}">${label}<span class="pname">${esc(shortOf(i.p))}</span><span class="psub">${i.sub}</span></div>`;
 }
 
 function viewBoard() {
@@ -682,7 +689,7 @@ function viewLineup() {
       ${!S.players.size ? '<p class="muted">The commissioner hasn\'t loaded players yet.</p>' : ''}
       <div style="margin-top:8px">${slotRows}</div>
       ${allLocked ? '' : `<div class="row savebar">
-        <span class="muted small">${used.size}/8 picked${hasSaved ? '' : ' · not saved yet'}${dirty && hasSaved ? ' · unsaved changes' : ''}</span>
+        <span class="muted small">${used.size}/${LINEUP_SIZE} picked${hasSaved ? '' : ' · not saved yet'}${dirty && hasSaved ? ' · unsaved changes' : ''}</span>
         <div class="spacer"></div>
         <button class="primary" data-act="save-lineup" ${dirty ? '' : 'disabled'}>Save lineup</button></div>
       <p class="muted small">Each player locks when his game kicks off — you can still change players whose games haven't started. Keep a player from last round to raise his multiplier (×1 → ×4).${ri > 0 ? ' Players whose teams won last round were moved in for you; swap any you like.' : ''}</p>`}
@@ -690,10 +697,20 @@ function viewLineup() {
 }
 
 // Every player with a recorded stat line in a round, ranked by base points within his position.
-const STAT_POS = ['QB', 'RB', 'WR', 'TE'];
+const STAT_POS = POSITIONS;
 const slugName = (pid) => pid.split('-').map((w) => w[0]?.toUpperCase() + w.slice(1)).join(' ');
-function statLine(st) {
+function statLine(st, pos) {
   const bits = [];
+  if (pos === 'K') {
+    return [`${st.fg || 0} FG${st.fgYds ? ` (${st.fgYds} yds)` : ''}`, `${st.xp || 0} XP`, st.xpMiss ? `${st.xpMiss} XP missed` : '',
+      st.fgMiss19 ? `${st.fgMiss19} short miss` : ''].filter(Boolean).join(' · ');
+  }
+  if (pos === 'DEF') {
+    const n = (v, one, many = `${one}s`) => (v ? `${v} ${v === 1 ? one : many}` : '');
+    return [n(st.sacks, 'sack'), n(st.defInt, 'INT'), n(st.fumRec, 'fum rec', 'fum rec'), n(st.ff, 'forced fum', 'forced fum'), n(st.safety, 'safety', 'safeties'),
+      n(st.blk, 'block'), n(st.dstTd, 'TD'), st.ptsAllowed != null ? `${st.ptsAllowed} pts allowed` : '', st.ydsAllowed != null ? `${st.ydsAllowed} yds allowed` : '']
+      .filter(Boolean).join(' · ') || 'no stats yet';
+  }
   if (st.passYds) bits.push(`${st.passYds} pass`);
   if (st.rushYds) bits.push(`${st.rushYds} rush`);
   if (st.rec || st.recYds) bits.push(`${st.rec || 0}-${st.recYds || 0} rec`);
@@ -732,7 +749,7 @@ function viewStats() {
   }
   const groups = (pos === 'ALL' ? [...STAT_POS, '?'] : [pos]).map((g) => [g, lines.filter((l) => l.pos === g).sort((a, b) => b.pts - a.pts || a.name.localeCompare(b.name))]).filter(([, l]) => l.length);
   const row = (l, i) => `<tr><td class="num muted">${i + 1}</td>
-    <td><b>${esc(l.name)}</b> <span class="muted small">${esc(l.team)}</span><div class="muted small">${esc(statLine(l.st))}</div></td>
+    <td><b>${esc(l.name)}</b> <span class="muted small">${esc(l.team)}</span><div class="muted small">${esc(statLine(l.st, l.pos))}</div></td>
     <td class="num"><b>${fmt(l.pts)}</b></td></tr>`;
   return `<div class="tabs">${ROUNDS.map((r) => `<button data-statsround="${r}" class="${r === round ? 'on' : ''}">${ROUND_NAMES[r]}</button>`).join('')}</div>
     <div class="card">
@@ -742,7 +759,7 @@ function viewStats() {
       ${games.length > 1 ? `<div class="tabs">${[{ key: '', label: 'All games' }, ...games].map((g) => `<button data-statsgame="${g.key || 'ALL'}" class="${(game?.key || '') === g.key ? 'on' : ''}">${esc(g.label)}</button>`).join('')}</div>` : ''}
     </div>
     ${groups.length ? groups.map(([g, l]) => `<div class="card">
-      <h2 style="margin:0 0 8px">${g === '?' ? 'Other' : g} <span class="muted small">${l.length}</span></h2>
+      <h2 style="margin:0 0 8px">${g === '?' ? 'Other' : g === 'DEF' ? 'Defense' : g === 'K' ? 'Kicker' : g} <span class="muted small">${l.length}</span></h2>
       <table class="stats-table"><thead><tr><th class="num">#</th><th>Player</th><th class="num">Pts</th></tr></thead>
       <tbody>${l.map(row).join('')}</tbody></table></div>`).join('')
     : '<div class="card muted">No stats recorded for this round yet.</div>'}`;
@@ -751,10 +768,11 @@ function viewStats() {
 function viewRules() {
   return `<div class="card">
     <h1>Rules</h1>
-    <h2>Roster</h2><p>Each round: 1 QB, 2 RB, 2 WR, 2 TE, 1 Flex (RB/WR/TE).</p>
+    <h2>Roster</h2><p>Each round: 1 QB, 2 RB, 2 WR, 2 TE, 1 Flex (RB/WR/TE), 1 Kicker, 1 Defense.</p>
     <h2>Lineup lock</h2><p>Each player locks when his game kicks off. Until then you can swap him out. Other people's picks are revealed player by player as their games start.</p>
-    <h2>Multiplier</h2><p>A player kept in your lineup in consecutive rounds earns ×1 in his first round, then ×2, ×3, ×4. Replace him and his multiplier resets to ×1.</p>
-    <h2>Scoring</h2>
+    <h2>Multiplier</h2><p>A player, kicker or defense kept in your lineup in consecutive rounds earns ×1 in the first round, then ×2, ×3, ×4. Replace him and the multiplier resets to ×1.</p>
+    <p>Teams with a Wild Card bye can be picked that week: they score nothing then, and start the Divisional round at ×2.</p>
+    <h2>Scoring: QB, RB, WR, TE</h2>
     <table><tbody>
       <tr><td>Passing yards</td><td>1 pt per 25 yds</td></tr>
       <tr><td>Rushing yards</td><td>1 pt per 10 yds</td></tr>
@@ -764,6 +782,26 @@ function viewRules() {
       <tr><td>Interceptions / fumbles lost</td><td>−2 pts</td></tr>
       <tr><td>100+ rushing yds · 100+ receiving yds · 300+ passing yds</td><td>+5 pts each</td></tr>
     </tbody></table>
+    <h2>Scoring: Kicker</h2>
+    <table><tbody>
+      <tr><td>Field goal made</td><td>0.1 pt per yard (a 45-yarder is 4.5)</td></tr>
+      <tr><td>Extra point made</td><td>1 pt</td></tr>
+      <tr><td>Extra point missed</td><td>−1 pt</td></tr>
+      <tr><td>Field goal missed from under 20 yds</td><td>−1 pt</td></tr>
+    </tbody></table>
+    <h2>Scoring: Defense / special teams</h2>
+    <table><tbody>
+      <tr><td>Sack</td><td>1 pt</td></tr>
+      <tr><td>Interception</td><td>2 pts</td></tr>
+      <tr><td>Fumble recovery</td><td>1 pt</td></tr>
+      <tr><td>Forced fumble</td><td>1 pt</td></tr>
+      <tr><td>Safety</td><td>2 pts</td></tr>
+      <tr><td>Blocked kick</td><td>1 pt</td></tr>
+      <tr><td>Defense or special teams touchdown</td><td>6 pts</td></tr>
+      <tr><td>Points allowed: 0 · 1–6 · 7–13 · 14–20 · 21–27 · 28–34 · 35+</td><td>10 · 7 · 4 · 1 · 0 · −1 · −4</td></tr>
+      <tr><td>Total yards allowed: under 100 · 100–199 · 200–299 · 300–549 · 550+</td><td>15 · 5 · 2 · 0 · −1</td></tr>
+    </tbody></table>
+    <p class="muted small">Points allowed is the other team's final score. A defense starts each game with the shutout and under-100-yards points and gives them back as the game goes on.</p>
   </div>`;
 }
 
@@ -858,7 +896,7 @@ function adminPlayers() {
   </div>
   <div class="card">
     <h2>Add players</h2>
-    <p class="muted small">One per line: <code>Name, POS, TEAM</code> — e.g. <code>Patrick Mahomes, QB, KC</code>. You can paste straight from a spreadsheet (tabs work too).</p>
+    <p class="muted small">One per line: <code>Name, POS, TEAM</code> — e.g. <code>Patrick Mahomes, QB, KC</code>. POS is QB, RB, WR, TE, K or DEF (one DEF per team, e.g. <code>Chiefs D/ST, DEF, KC</code>). You can paste straight from a spreadsheet (tabs work too).</p>
     <textarea id="bulk" placeholder="Patrick Mahomes, QB, KC&#10;Travis Kelce, TE, KC">${esc(S.bulk || '')}</textarea>
     <button class="primary" data-act="add-players">Add players</button>
   </div>
@@ -888,17 +926,19 @@ function adminStats() {
     <p class="muted small">Sync also sets each team's kickoff time (when picks lock) from ESPN's schedule. A row you type by hand (✎) is kept and never overwritten; clear every box in that row to hand it back to ESPN.</p>
   </div>
   ${adminRoundTabs(round)}
-  <div class="card scroll stats">
-    <p class="muted small">Each row saves when you leave a box. Everyone's standings update right away. Leave a row blank if the player hasn't played yet.</p>
-    <table><thead><tr><th>Player</th>${STAT_FIELDS.map(([, l]) => `<th class="num">${l}</th>`).join('')}<th class="num">Pts</th></tr></thead><tbody>
-    ${list.map((p) => {
+  ${[['Players', STAT_FIELDS, (p) => !['K', 'DEF'].includes(p.pos)], ['Kickers', K_FIELDS, (p) => p.pos === 'K'], ['Defenses', DEF_FIELDS, (p) => p.pos === 'DEF']]
+    .map(([title, fields, test], gi) => (list.some(test) ? `<div class="card scroll stats">
+    <h2 style="margin:0 0 6px">${title}</h2>
+    ${gi ? '' : '<p class="muted small">Each row saves when you leave a box. Everyone\'s standings update right away. Leave a row blank if the player hasn\'t played yet.</p>'}
+    <table><thead><tr><th>${title.slice(0, -1)}</th>${fields.map(([, l]) => `<th class="num">${l}</th>`).join('')}<th class="num">Pts</th></tr></thead><tbody>
+    ${list.filter(test).map((p) => {
       const st = S.stats.get(`${round}_${p.id}`);
       return `<tr data-statrow="${esc(p.id)}"><td>${esc(p.name)} <span class="muted small">${esc(p.pos)} · ${esc(p.team)}${st?.manual ? ' · ✎' : ''}</span></td>
-        ${STAT_FIELDS.map(([f]) => `<td class="num"><input type="number" inputmode="numeric" data-stat="${f}" value="${st?.[f] ?? ''}" /></td>`).join('')}
+        ${fields.map(([f]) => `<td class="num"><input type="number" inputmode="numeric" data-stat="${f}" value="${st?.[f] ?? ''}" /></td>`).join('')}
         <td class="num" data-pts>${st ? fmt(basePoints(st)) : ''}</td></tr>`;
     }).join('')}
     </tbody></table>
-  </div>`;
+  </div>` : '')).join('')}`;
 }
 
 function adminEntries() {
@@ -910,7 +950,7 @@ function adminEntries() {
     ${list.map((e) => {
       const n = Object.values(lineupsOf(e.id, true)[cr]?.slots || {}).filter(Boolean).length;
       return `<tr><td><a href="#/team/${esc(e.id)}">${esc(e.teamName)}</a>${e.test ? ' <span class="pill locked">test</span>' : ''}</td><td>${esc(e.ownerName || '')}</td>
-        <td>${n === 8 ? '✅ Complete' : n ? `⚠️ ${n}/8` : '❌ Not submitted'}</td></tr>`;
+        <td>${n === LINEUP_SIZE ? '✅ Complete' : n ? `⚠️ ${n}/${LINEUP_SIZE}` : '❌ Not submitted'}</td></tr>`;
     }).join('')}
     </tbody></table>
     <p class="muted small">Forgotten PINs and new commissioners are handled with <code>npm run admin -- reset-pin "Name" 1234</code> / <code>make-admin "Name"</code>.</p>
@@ -995,7 +1035,7 @@ document.addEventListener('click', async (ev) => {
       case 'save-lineup': {
         const round = S.draftRound || currentRound();
         const n = await saveLineup(round);
-        flash(n === 8 ? 'Lineup saved.' : `Saved ${n}/8 — fill every slot before kickoff.`, n === 8);
+        flash(n === LINEUP_SIZE ? 'Lineup saved.' : `Saved ${n}/${LINEUP_SIZE} — fill every slot before kickoff.`, n === LINEUP_SIZE);
         break;
       }
       case 'sync-now': await syncEspn(true); break;
@@ -1030,7 +1070,7 @@ document.addEventListener('click', async (ev) => {
         for (const line of lines) {
           const [name, pos, team] = line.split(/\t|,/).map((x) => x?.trim());
           const P = pos?.toUpperCase(), T = team?.toUpperCase();
-          if (!name || !['QB', 'RB', 'WR', 'TE'].includes(P) || !/^[A-Z0-9]{2,4}$/.test(T || '')) { bad.push(line); continue; }
+          if (!name || !POSITIONS.includes(P) || !/^[A-Z0-9]{2,4}$/.test(T || '')) { bad.push(line); continue; }
           add[slug(`${name}-${T}`)] = { name, pos: P, team: T }; n++;
         }
         if (n) await setDoc(doc(db, `${seasonPath}/public/players`), { players: add }, { merge: true });
@@ -1079,6 +1119,7 @@ document.addEventListener('change', async (ev) => {
       row.querySelectorAll('[data-stat]').forEach((inp) => {
         const v = inp.value === '' ? 0 : Number(inp.value);
         if (inp.value !== '') any = true;
+        else if (/Allowed$/.test(inp.dataset.stat)) return; // blank is "not known yet", not a shutout
         data[inp.dataset.stat] = Number.isFinite(v) ? v : 0;
       });
       const ref = doc(db, `${seasonPath}/live/${round}`);

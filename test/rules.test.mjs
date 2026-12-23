@@ -33,6 +33,8 @@ beforeEach(async () => {
       'saquon-barkley-phi': { name: 'Saquon Barkley', pos: 'RB', team: 'PHI' },
       'aj-brown-phi': { name: 'A.J. Brown', pos: 'WR', team: 'PHI' },
       'josh-allen-buf': { name: 'Josh Allen', pos: 'QB', team: 'BUF' },
+      'jake-elliott-phi': { name: 'Jake Elliott', pos: 'K', team: 'PHI' },
+      'eagles-d-st-phi': { name: 'Eagles D/ST', pos: 'DEF', team: 'PHI' },
     } });
     await setDoc(doc(db, `${S}/entries/alice`), { teamName: 'A' });
     // BUF has a Wild Card bye: bob's BUF pick never gets a kickoff in that round.
@@ -86,6 +88,11 @@ test('a slot only takes its own position', () =>
 test('flex takes a running back, receiver or tight end', async () => {
   await assertSucceeds(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { RB1: 'saquon-barkley-phi', FLEX: 'aj-brown-phi' } }));
   await assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { FLEX: 'jalen-hurts-phi' } }));
+});
+test('kicker and defense slots take a kicker and a team defense', async () => {
+  await assertSucceeds(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { K: 'jake-elliott-phi', DEF: 'eagles-d-st-phi' } }));
+  await assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { DEF: 'jake-elliott-phi' } }));
+  await assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { FLEX: 'eagles-d-st-phi' } }));
 });
 test('cannot use the same player in two slots', () =>
   assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { RB1: 'saquon-barkley-phi', RB2: 'saquon-barkley-phi', FLEX: 'saquon-barkley-phi' } })));
