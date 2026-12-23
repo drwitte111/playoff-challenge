@@ -122,7 +122,7 @@ if (cmd === 'init-season') {
   for (const line of readFileSync(args[0], 'utf8').split('\n').map((l) => l.trim()).filter(Boolean)) {
     const [name, pos, team] = line.split(/\t|,/).map((x) => x.trim());
     const P = pos?.toUpperCase(), T = team?.toUpperCase();
-    if (!name || !['QB', 'RB', 'WR', 'TE'].includes(P) || !T) { console.log(`skipped: ${line}`); continue; }
+    if (!name || !['QB', 'RB', 'WR', 'TE', 'K', 'DEF'].includes(P) || !T) { console.log(`skipped: ${line}`); continue; }
     add[slugOf(`${name}-${T}`)] = { name, pos: P, team: T }; n++;
   }
   await addPlayers(add);
@@ -168,10 +168,14 @@ if (cmd === 'init-season') {
   const T = (args[0] || '').toUpperCase();
   const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/${T}/roster`);
   if (!r.ok) throw new Error(`ESPN roster ${r.status} for ${T}`);
-  const POS = { QB: 'QB', RB: 'RB', FB: 'RB', WR: 'WR', TE: 'TE' };
+  const POS = { QB: 'QB', RB: 'RB', FB: 'RB', WR: 'WR', TE: 'TE', PK: 'K', K: 'K' };
   const add = {}; let n = 0;
-  for (const g of (await r.json()).athletes || []) {
-    if (!['offense', 'injuredReserveOrOut'].includes(g.position)) continue; // injured may return for the playoffs
+  const roster = await r.json();
+  // One team defense / special teams entry per team, e.g. "Bills D/ST".
+  const dst = `${roster.team?.name || T} D/ST`;
+  add[playerSlug(`${dst}-${T}`)] = { name: dst, pos: 'DEF', team: T }; n++;
+  for (const g of roster.athletes || []) {
+    if (!['offense', 'specialTeam', 'injuredReserveOrOut'].includes(g.position)) continue; // injured may return for the playoffs
     for (const a of g.items) {
       const pos = POS[a.position?.abbreviation];
       // Active and injured players (they may be back for the playoffs); not practice squad.
@@ -231,6 +235,8 @@ async function seedTest() {
     const r = (a, b) => Math.round((a + rnd() * (b - a)) * scale);
     if (pos === 'QB') return { passYds: r(170, 360), rushYds: r(0, 45), rec: 0, recYds: 0, td: r(0, 4), turnovers: r(0, 2) };
     if (pos === 'RB') return { passYds: 0, rushYds: r(15, 125), rec: r(0, 5), recYds: r(0, 45), td: r(0, 2), turnovers: rnd() < 0.15 ? 1 : 0 };
+    if (pos === 'K') { const fg = r(0, 3); return { xp: r(1, 4), xpMiss: 0, fg, fgYds: fg * r(28, 48), fgMiss19: 0 }; }
+    if (pos === 'DEF') return { sacks: r(0, 5), defInt: r(0, 2), fumRec: r(0, 1), ff: r(0, 2), safety: 0, blk: 0, dstTd: rnd() < 0.15 ? 1 : 0, ptsAllowed: r(7, 31), ydsAllowed: r(220, 420) };
     return { passYds: 0, rushYds: 0, rec: r(1, 9), recYds: r(10, 115), td: rnd() < 0.35 ? 1 : 0, turnovers: 0 };
   };
   const wc = {}, dv = {};
@@ -242,12 +248,13 @@ async function seedTest() {
   await LIVE('divisional').set({ stats: dv }, { merge: true });
   let batch;
 
-  const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'] };
+  const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'], K: ['K'], DEF: ['DEF'] };
   const lineup = (keep = {}) => {
     const used = new Set(Object.values(keep)); const out = { ...keep };
     for (const [slot, pos] of Object.entries(SLOTS)) {
       if (out[slot]) continue;
       const p = pickOne(players.filter((x) => pos.includes(x.pos) && !used.has(x.id)));
+      if (!p) continue; // pool without kickers or defenses
       out[slot] = p.id; used.add(p.id);
     }
     return out;
@@ -287,7 +294,7 @@ async function seedSimTeams(byeTeams, focusTeams = []) {
   const players = (await getPlayers()).filter((p) => !byeTeams.includes(p.team));
   let seed = 11;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'] };
+  const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'], K: ['K'], DEF: ['DEF'] };
   const fake = [['Red Zone Rebels', 'Test Alex'], ['Hail Mary Hustlers', 'Test Blake'], ['Fourth & Long', 'Test Casey'],
     ['Pick Six Pack', 'Test Drew'], ['Blitz Brigade', 'Test Emery'], ['Two-Point Tuesdays', 'Test Finley'],
     ['Audible Antics', 'Test Gray'], ['Sack Lunch', 'Test Harper']];
@@ -304,6 +311,7 @@ async function seedSimTeams(byeTeams, focusTeams = []) {
       const ok = (x) => pos.includes(x.pos) && !used.has(x.id) && (!focusSlots.has(slot) || focusTeams.includes(x.team));
       const pool = players.filter(ok);
       const p = pool[Math.floor(rnd() * pool.length)];
+      if (!p) continue; // pool without kickers or defenses
       used.add(p.id); (by[`wildcard_${p.team}`] ??= {})[slot] = p.id;
     }
     for (const [id, slots] of Object.entries(by)) batch.set(ref.collection('picks').doc(id), { slots, updatedAt: FieldValue.serverTimestamp() });
@@ -464,7 +472,7 @@ async function simNextRound(focusTeams) {
   if (!to) throw new Error('Already at the Super Bowl');
   const players = await getPlayers();
   const byId = new Map(players.map((p) => [p.id, p]));
-  const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'] };
+  const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'], K: ['K'], DEF: ['DEF'] };
   let seed = 23;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   const tests = await db.collection(`seasons/${SEASON}/entries`).where('test', '==', true).get();
@@ -478,7 +486,7 @@ async function simNextRound(focusTeams) {
       if (out[slot]) continue;
       let pool = players.filter((x) => pos.includes(x.pos) && !used.has(x.id));
       if (focusLeft > 0) { const f = pool.filter((x) => focusTeams.includes(x.team)); if (f.length) { pool = f; focusLeft--; } }
-      const p = pool[Math.floor(rnd() * pool.length)]; out[slot] = p.id; used.add(p.id);
+      const p = pool[Math.floor(rnd() * pool.length)]; if (!p) continue; out[slot] = p.id; used.add(p.id);
     }
     const by = {};
     for (const [slot, pid] of Object.entries(out)) (by[`${to}_${byId.get(pid).team}`] ??= {})[slot] = pid;

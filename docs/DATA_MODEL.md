@@ -11,7 +11,7 @@ seasons/{seasonId}                            # e.g. "2026-27"
                                               # currentRound moves on by itself when its last game ends
 
   public/players                              # whole player pool in ONE document
-    players: { <playerId>: { name, pos: QB|RB|WR|TE, team: "KC" } }
+    players: { <playerId>: { name, pos: QB|RB|WR|TE|K|DEF, team: "KC" } }   # one DEF per team ("Chiefs D/ST")
 
   public/teams                                # every NFL team in ONE document
     teams: { <TEAM>: { eliminatedRound: null | "wildcard" | ...,
@@ -23,7 +23,9 @@ seasons/{seasonId}                            # e.g. "2026-27"
     detail, runId, runUrl, stoppedAt, reason, requestedAt
 
   live/{round}                                # ONE document per round
-    stats: { <playerId>: { passYds, rushYds, rec, recYds, td, turnovers, manual?, source? } }
+    stats: { <playerId>: { passYds, rushYds, rec, recYds, td, turnovers, manual?, source?,
+                           xp, xpMiss, fg, fgYds, fgMiss19,                                   # kickers
+                           sacks, defInt, fumRec, ff, safety, blk, dstTd, ptsAllowed, ydsAllowed } }   # defenses
     revealed: { <uid>: { <TEAM>: { <slot>: playerId } } }   # copied by the sync at that team's kickoff
     revealedTeams: [TEAM, ...]
 
@@ -31,7 +33,7 @@ seasons/{seasonId}                            # e.g. "2026-27"
     teamName, ownerName, createdAt, test?: true
 
     picks/{round}_{TEAM}                      # e.g. "divisional_KC": that team's players in the lineup
-      slots: { QB?, RB1?, ..., FLEX? }        # playerIds (ids end in "-<team>")
+      slots: { QB?, RB1?, ..., FLEX?, K?, DEF? }   # playerIds (ids end in "-<team>")
       updatedAt
 ```
 
@@ -64,6 +66,12 @@ at x2 in the Divisional round.
 
 - Pass yds /25, rush yds /10, rec yds /10, 1 per reception, 6 per TD, -2 per INT/fumble lost
 - +5 each for 100+ rush, 100+ rec, 300+ pass
+- Kicker: 0.1 per yard of each made field goal, 1 per extra point, -1 per missed extra point, -1 for a field goal missed from under 20 yards
+- Defense / special teams: sack 1, interception 2, fumble recovery 1, forced fumble 1, safety 2, blocked kick 1, touchdown 6;
+  points allowed 0 / 1-6 / 7-13 / 14-20 / 21-27 / 28-34 / 35+ = 10 / 7 / 4 / 1 / 0 / -1 / -4;
+  total yards allowed <100 / 100-199 / 200-299 / 300-549 / 550+ = 15 / 5 / 2 / 0 / -1
+- Where the numbers come from (`src/espn.js`): kicker lines and team totals from ESPN's box score, field goal distances from
+  its scoring summary, forced fumbles, blocked kicks and safeties from its play-by-play. Points allowed is the opponent's score.
 - Multiplier: x1 when picked, +1 for each consecutive round the player stays in the lineup (max x4); swapping resets to x1
 
 Standings are computed in the browser from the live documents and picks, so every stat shows on
