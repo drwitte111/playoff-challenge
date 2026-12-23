@@ -351,7 +351,7 @@ async function watchEspn(secs, untilIdle) {
       });
       await out.flush();
       await revealStarted(live.teams, live.revealed, live.uids);
-      await advanceRounds(r);
+      await advanceRounds(r, null, live.season);
       if (r.stats || r.kickoffs || ++n % 30 === 1) {
         console.log(`${new Date().toISOString()} ${r.round || 'no round'} · ${r.games.filter((g) => g.state === 'in').map((g) => `${g.name} ${g.detail}`).join(', ') || 'no live games'} · stats ${r.stats} kickoffs ${r.kickoffs}`);
       }
@@ -381,9 +381,25 @@ async function finishRound(round, games) {
   if (losers.length) await PUB('teams').set({ teams: Object.fromEntries(losers.map((t) => [t, { eliminatedRound: round }])) }, { merge: true });
   const out = new Set([...(await getTeams()).entries()].filter(([, t]) => t.eliminatedRound).map(([k]) => k));
   let carried = 0, people = 0;
+  // The finished round becomes fully public. Picks from teams that never kicked off in it
+  // (Wild Card byes) were still hidden; without them other people's apps would not see that
+  // a player was kept, and would show him at x1 instead of x2.
+  const shown = new Set((await LIVE(round).get()).data()?.revealedTeams || []);
+  const hidden = [...new Set((await getPlayers()).map((p) => p.team))].filter((t) => !shown.has(t));
+  const rest = {};
+  const entries = (await db.collection(`seasons/${SEASON}/entries`).get()).docs;
+  const picksOf = new Map();
+  for (const e of entries) {
+    const picks = (await e.ref.collection('picks').get()).docs; picksOf.set(e.id, picks);
+    for (const d of picks) {
+      const [r, team] = d.id.split('_');
+      if (r === round && hidden.includes(team)) (rest[e.id] ??= {})[team] = d.data().slots || {};
+    }
+  }
+  if (hidden.length) await LIVE(round).set({ revealed: rest, revealedTeams: FieldValue.arrayUnion(...hidden) }, { merge: true });
   if (next) {
-    for (const e of (await db.collection(`seasons/${SEASON}/entries`).get()).docs) {
-      const picks = (await e.ref.collection('picks').get()).docs;
+    for (const e of entries) {
+      const picks = picksOf.get(e.id);
       if (picks.some((d) => d.id.startsWith(`${next}_`))) continue; // already has next-round picks
       const buckets = {};
       for (const d of picks.filter((x) => x.id.startsWith(`${round}_`))) {
@@ -405,10 +421,12 @@ async function finishRound(round, games) {
 }
 // Called after each sync: finish the current round once all its games are final, and catch
 // up if ESPN has already moved on to a later round.
-async function advanceRounds(week, year = null) {
+// `known` is the season document when the caller already holds a live copy (the watcher),
+// so the usual "nothing to do" answer costs no database read.
+async function advanceRounds(week, year = null, known = null) {
   if (!week?.postseason && !year) return;
   for (let guard = 0; guard < 4; guard++) {
-    const season = (await db.doc(`seasons/${SEASON}`).get()).data() || {};
+    const season = (guard === 0 && known) || (await db.doc(`seasons/${SEASON}`).get()).data() || {};
     const cur = season.currentRound || 'wildcard';
     if (season.seasonOver) return;
     if (!year && ROUNDS.indexOf(cur) > ROUNDS.indexOf(week.round)) return;

@@ -53,7 +53,12 @@ const fmt = (n) => (Math.round(n * 100) / 100).toLocaleString(undefined, { maxim
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const currentRound = () => S.season?.currentRound || 'wildcard';
 const kickoff = (team, round) => S.nflTeams.get(team)?.kickoffs?.[round]?.toDate?.() || null;
-const started = (team, round) => { const t = kickoff(team, round); return !!t && Date.now() >= t.getTime(); };
+// A finished round is fully public and locked, even for teams that never kicked off in it
+// (bye teams in the Wild Card), so everyone computes the same multipliers.
+const roundOver = (round) => ROUNDS.indexOf(round) < ROUNDS.indexOf(currentRound());
+const started = (team, round) => { if (roundOver(round)) return true; const t = kickoff(team, round); return !!t && Date.now() >= t.getTime(); };
+// Wild Card only: the schedule is in and this team isn't on it.
+const isBye = (team, round) => round === 'wildcard' && !kickoff(team, round) && [...S.nflTeams.values()].some((t) => t.kickoffs?.[round]);
 const teamAlive = (team, round) => {
   const elim = S.nflTeams.get(team)?.eliminatedRound;
   return !elim || ROUNDS.indexOf(elim) >= ROUNDS.indexOf(round);
@@ -193,7 +198,8 @@ function syncPicks() {
           if (copy[team]) m.set(id, copy[team]); else m.delete(id);
           S.picks.set(uid, m); continue;
         }
-        if (Date.now() - kickoff(team, round).getTime() < FALLBACK_AFTER_MS) continue;
+        const k = kickoff(team, round);
+        if (k && Date.now() - k.getTime() < FALLBACK_AFTER_MS) continue;
         if (fetched.has(key)) continue;
         fetched.add(key);
         const ref = doc(db, `${seasonPath}/entries/${uid}/picks/${id}`);
@@ -229,7 +235,8 @@ function scheduleKickoffTimers() {
 function clearData() {
   dataUnsubs.forEach((u) => u()); dataUnsubs = [];
   pickListeners.forEach((u) => u()); pickListeners.clear(); fetched.clear(); loaded.clear();
-  Object.assign(S, { season: null, isAdmin: false, draft: {}, draftRound: null });
+  trackerUnsubs.splice(0).forEach((u) => u());
+  Object.assign(S, { season: null, isAdmin: false, draft: {}, draftRound: null, tracker: null, ghToken: '' });
   [S.players, S.nflTeams, S.stats, S.entries, S.picks].forEach((m) => m.clear());
 }
 
@@ -309,13 +316,17 @@ function draw(navigated) {
   const ln = document.getElementById('loginName'); if (ln) S.loginName = ln.value;
   renderHeader();
   if (!S.authReady) return;
+  // Don't redraw under someone mid-edit (typing, or a dropdown open); catch up when they leave the field.
+  const a = document.activeElement;
+  const editing = app.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
+  if (!navigated && editing) { pending = true; return; }
+  pending = false;
+  // iPhone: a field removed while the keyboard is up leaves the screen height wrong (the bottom
+  // tab bar floats mid-screen). Leaving the field first lets the keyboard close normally.
+  if (editing) a.blur();
   if (!S.user) { app.innerHTML = viewSignedOut(); return; }
   if (!dataReady()) { app.innerHTML = viewLoading(); return; }
   const r = route();
-  // Don't redraw under someone mid-edit; catch up when they leave the field.
-  const a = document.activeElement;
-  if (!navigated && app.contains(a) && /^(INPUT|TEXTAREA)$/.test(a.tagName)) { pending = true; return; }
-  pending = false;
   app.classList.toggle('wide', r.name === 'board');
   const views = { standings: viewStandings, board: viewBoard, team: viewTeam, lineup: viewLineup, stats: viewStats, rules: viewRules, admin: viewAdmin };
   app.innerHTML = (views[r.name] || viewStandings)(r.arg);
@@ -369,8 +380,21 @@ function installCard() {
   return '';
 }
 if ('serviceWorker' in navigator && import.meta.env.PROD) navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`).catch(() => {});
+// An app left open, or brought back from the background, keeps running the version it loaded.
+// When a newer one has been published, reload (once per version, never mid-edit).
+async function checkForUpdate() {
+  if (!import.meta.env.PROD || !navigator.onLine) return;
+  try {
+    const html = await (await fetch(import.meta.env.BASE_URL, { cache: 'no-store' })).text();
+    const latest = html.match(/assets\/index-[\w-]+\.js/)?.[0];
+    if (!latest || import.meta.url.includes(latest) || sessionStorage.getItem('updatedTo') === latest) return;
+    if (Object.keys(S.draft).length || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) return;
+    sessionStorage.setItem('updatedTo', latest); location.reload();
+  } catch { /* offline or mid-deploy: try again next time */ }
+}
+setInterval(checkForUpdate, 15 * 60e3);
 // Coming back to the app after it sat in the background: refresh clocks and locks.
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { syncPicks(); render(); } });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { syncPicks(); render(); checkForUpdate(); } });
 
 // ---------- views ----------
 function viewLoading() {
@@ -406,6 +430,7 @@ function gamesStrip(round) {
     .sort((a, b) => (a.k?.getTime() ?? Infinity) - (b.k?.getTime() ?? Infinity) || a.t.localeCompare(b.t));
   return `<div class="games">${sorted.map(({ t, k }) => (k && Date.now() >= k.getTime()
     ? `<span class="pill">🔓 ${esc(t)} kicked off</span>`
+    : isBye(t, round) ? `<span class="pill">${esc(t)} · bye</span>`
     : `<span class="pill locked">🔒 ${esc(t)} · ${k ? esc(whenShort(k)) : 'time TBD'}</span>`)).join('')}</div>`;
 }
 
@@ -580,7 +605,20 @@ function draftFor(round) {
     }));
   }
   // Not cached: until the user edits, the draft follows saved picks as they load.
-  return { ...slots };
+  return settle(round, slots, lu[round]?.slots || {});
+}
+// Keep a draft savable: a slot whose saved player has kicked off stays as saved, a change to a
+// player who has since kicked off is dropped, and players no longer in the pool are left out.
+function settle(round, draft, saved) {
+  const out = {};
+  const live = (pid) => { const p = S.players.get(pid); return !!p && started(p.team, round); };
+  for (const slot of SLOTS) {
+    let pid = draft[slot];
+    if (saved[slot] && live(saved[slot])) pid = saved[slot];
+    else if (pid && pid !== saved[slot] && live(pid)) pid = saved[slot];
+    if (pid && (S.players.has(pid) || !S.players.size)) out[slot] = pid;
+  }
+  return out;
 }
 
 function viewLineup() {
@@ -597,7 +635,7 @@ function viewLineup() {
   const round = S.draftRound || currentRound();
   const lu = lineupsOf(me);
   const saved = lu[round]?.slots || {};
-  const draft = draftFor(round);
+  const draft = S.draft[round] ? (S.draft[round] = settle(round, S.draft[round], saved)) : draftFor(round);
   const preview = { ...lu, [round]: { slots: draft } };
   const used = new Set(Object.values(draft).filter(Boolean));
   const ri = ROUNDS.indexOf(round), cri = ROUNDS.indexOf(currentRound());
@@ -618,7 +656,7 @@ function viewLineup() {
       .map((x) => {
         const k = kickoff(x.team, round);
         const pos = SLOT_POSITIONS[slot].length > 1 ? `${x.pos} ` : '';
-        return `<option value="${esc(x.id)}" ${x.id === pid ? 'selected' : ''}>${esc(x.name)} · ${pos}${esc(x.team)}${k ? ` · ${esc(whenShort(k))}` : ''}</option>`;
+        return `<option value="${esc(x.id)}" ${x.id === pid ? 'selected' : ''}>${esc(x.name)} · ${pos}${esc(x.team)}${k ? ` · ${esc(whenShort(k))}` : isBye(x.team, round) ? ' · bye' : ''}</option>`;
       }).join('');
     return `<div class="slot"><b>${slot}</b>
       <select data-slot="${slot}"><option value="">— pick ${SLOT_POSITIONS[slot].join('/')} —</option>${opts}</select>
@@ -797,6 +835,7 @@ function adminSeason() {
     <p><label><input type="checkbox" id="entryOpen" ${s.entryOpen ? 'checked' : ''}/> Signups open</label></p>
     <p><label>Current round <select id="currentRound">${ROUNDS.map((r) => `<option value="${r}" ${currentRound() === r ? 'selected' : ''}>${ROUND_NAMES[r]}</option>`).join('')}</select></label></p>
     <button class="primary" data-act="save-season">Save season</button>
+    <p class="muted small">The round moves on by itself when its last game ends: losing teams are marked out and everyone's surviving players are copied into the next round. Change it here only to fix a mistake; a change made here does not copy anyone's players.</p>
     <p class="muted small">Picks lock per player at his team's kickoff. Set kickoff times under <b>Teams &amp; players</b>.</p>
   </div>`;
 }
@@ -884,7 +923,8 @@ function adminEntries() {
 async function saveLineup(round) {
   const me = S.user.uid;
   if (!S.picks.has(me)) throw new Error('Still loading your picks — try again in a second.');
-  const draft = sortObj(S.draft[round] || draftFor(round));
+  const savedNow = lineupsOf(me)[round]?.slots || {};
+  const draft = sortObj(S.draft[round] ? settle(round, S.draft[round], savedNow) : draftFor(round));
   const want = {};
   for (const [slot, pid] of Object.entries(draft)) {
     const team = S.players.get(pid)?.team; if (!team) continue;
@@ -1019,7 +1059,7 @@ document.addEventListener('change', async (ev) => {
       const draft = { ...draftFor(round) };
       if (t.value) draft[t.dataset.slot] = t.value; else delete draft[t.dataset.slot];
       S.draft[round] = draft;
-      render();
+      render(true);
     } else if (t.id === 'liveSync') {
       S.liveSync = t.checked; localStorage.setItem('liveSync', t.checked ? '1' : '0');
       if (t.checked) syncEspn(true); else render();

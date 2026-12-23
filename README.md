@@ -10,7 +10,7 @@ Replaces the Google Form + spreadsheet workflow.
 - **Commissioner (Admin tab):**
   - *Season*: open/close signups, set current round
   - *Teams & players*: kickoff time per team per round, mark NFL teams eliminated, paste the player pool (`Name, POS, TEAM` per line)
-  - *Stats*: stats arrive automatically from ESPN every 10 seconds during games via the **ESPN live sync** GitHub workflow (`.github/workflows/espn-sync.yml`, on when the repo variable `ESPN_SYNC` is `on`; keyless Google access, Firestore only). As a backup, **Live sync** in the app pulls box-score stats and kickoff times from ESPN every minute while the commissioner has the app open (`src/espn.js`). Any row can be typed by hand instead; hand-typed rows are never overwritten. Standings update for everyone instantly
+  - *Stats*: stats arrive automatically from ESPN every 10 seconds during games via the **ESPN live sync** GitHub workflow (`.github/workflows/espn-sync.yml`: wakes every 15 minutes, or start it from the Admin tab's tracker card; keyless Google access, Firestore only). As a backup, **Live sync** in the app pulls box-score stats and kickoff times from ESPN every minute while the commissioner has the app open (`src/espn.js`). Any row can be typed by hand instead; hand-typed rows are never overwritten. Standings update for everyone instantly
   - *Entries*: see who hasn't submitted a lineup
 
 ## Tech
@@ -31,9 +31,10 @@ npm run admin -- clear-test                # delete just the fake teams
 npm run admin -- prep-sim data/players-2026-sim.csv BUF,SF   # fresh sim: new pool + 8 fake Wild Card teams (keeps real entries)
 npm run admin -- sync-espn [--watch]       # pull kickoffs + stats from ESPN once (or every minute)
 npm run admin -- add-team LAC              # add a team's QB/RB/WR/TE from its ESPN roster
+npm run admin -- advance-round             # finish the current round now if all its games are final (normally automatic)
 npm run admin -- reseed-test SF,LAC        # replace the fake teams; each gets 2-3 players from those teams
 ```
 
 `data/players-2026-sim.csv`: QB/RB/WR/TE on the active rosters of the 14 teams in playoff position on Dec 17, 2026 (ESPN standings & rosters), plus LAC for the Dec 17 Thursday-night test.
 
-ESPN sync and rounds: during the playoffs, ESPN's postseason week sets the round (Wild Card, Divisional, Conference, Super Bowl). Before that, the current week stands in for the season's current round, so a regular-season week can be used as a test. Passing TDs count 6 like every TD (`PASSING_TDS_COUNT` in `src/espn.js`). Node's fetch behind a proxy needs `NODE_USE_ENV_PROXY=1`.
+ESPN sync and rounds: during the playoffs, ESPN's postseason week sets the round (Wild Card, Divisional, Conference, Super Bowl). Regular-season games are ignored unless a week is replayed on purpose (`sync-espn --week N --round R`). When a round's last game is final, the sync moves the pool to the next round and carries surviving players over. Passing TDs count 6 like every TD (`PASSING_TDS_COUNT` in `src/espn.js`). Node's fetch behind a proxy needs `NODE_USE_ENV_PROXY=1`.

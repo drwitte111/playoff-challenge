@@ -26,7 +26,17 @@ beforeEach(async () => {
     await setDoc(doc(db, S), { entryOpen: true });
     // KC's wild card game has started; PHI's hasn't. BUF has no kickoff set.
     await setDoc(doc(db, `${S}/public/teams`), { teams: { KC: { kickoffs: { wildcard: past } }, PHI: { kickoffs: { wildcard: future } } } });
+    await setDoc(doc(db, `${S}/public/players`), { players: {
+      'patrick-mahomes-kc': { name: 'Patrick Mahomes', pos: 'QB', team: 'KC' },
+      'carson-wentz-kc': { name: 'Carson Wentz', pos: 'QB', team: 'KC' },
+      'jalen-hurts-phi': { name: 'Jalen Hurts', pos: 'QB', team: 'PHI' },
+      'saquon-barkley-phi': { name: 'Saquon Barkley', pos: 'RB', team: 'PHI' },
+      'aj-brown-phi': { name: 'A.J. Brown', pos: 'WR', team: 'PHI' },
+      'josh-allen-buf': { name: 'Josh Allen', pos: 'QB', team: 'BUF' },
+    } });
     await setDoc(doc(db, `${S}/entries/alice`), { teamName: 'A' });
+    // BUF has a Wild Card bye: bob's BUF pick never gets a kickoff in that round.
+    await setDoc(doc(db, `${S}/entries/bob/picks/wildcard_BUF`), { slots: { QB: 'josh-allen-buf' } });
     await setDoc(doc(db, `${S}/entries/bob`), { teamName: 'B' });
     await setDoc(doc(db, `${S}/entries/bob/picks/wildcard_KC`), kcPick);
     await setDoc(doc(db, `${S}/entries/bob/picks/wildcard_PHI`), phiPick);
@@ -70,7 +80,17 @@ test('signed-in users read the player pool', () => assertSucceeds(getDoc(doc(as(
 test('pick a player whose game has not started', () =>
   assertSucceeds(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), phiPick)));
 test('pick from a team with no kickoff set yet', () =>
-  assertSucceeds(setDoc(doc(as('alice'), pick('alice', 'wildcard_BUF')), { slots: { WR1: 'josh-allen-buf' } })));
+  assertSucceeds(setDoc(doc(as('alice'), pick('alice', 'wildcard_BUF')), { slots: { QB: 'josh-allen-buf' } })));
+test('a slot only takes its own position', () =>
+  assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_BUF')), { slots: { WR1: 'josh-allen-buf' } })));
+test('flex takes a running back, receiver or tight end', async () => {
+  await assertSucceeds(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { RB1: 'saquon-barkley-phi', FLEX: 'aj-brown-phi' } }));
+  await assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { FLEX: 'jalen-hurts-phi' } }));
+});
+test('cannot use the same player in two slots', () =>
+  assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { RB1: 'saquon-barkley-phi', RB2: 'saquon-barkley-phi', FLEX: 'saquon-barkley-phi' } })));
+test('cannot pick someone who is not in the player pool', () =>
+  assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { RB1: 'made-up-phi' } })));
 test('cannot add a player after his game started', () =>
   assertFails(setDoc(doc(as('carl'), pick('alice', 'wildcard_KC')), kcPick)));
 test('cannot change a pick after his game started', () =>
@@ -91,6 +111,14 @@ test('others see a pick once his game started', () =>
   assertSucceeds(getDoc(doc(as('alice'), pick('bob', 'wildcard_KC')))));
 test('others cannot see a pick before his game', () =>
   assertFails(getDoc(doc(as('alice'), pick('bob', 'wildcard_PHI')))));
+test('a bye team’s pick stays hidden while the round is on', () =>
+  assertFails(getDoc(doc(as('alice'), pick('bob', 'wildcard_BUF')))));
+test('once a round is over all of its picks are public', async () => {
+  await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), S), { entryOpen: true, currentRound: 'divisional' }));
+  await assertSucceeds(getDoc(doc(as('alice'), pick('bob', 'wildcard_BUF'))));
+  await assertSucceeds(getDoc(doc(as('alice'), pick('bob', 'wildcard_PHI'))));
+  await assertFails(setDoc(doc(as('bob'), pick('bob', 'wildcard_PHI')), { slots: { QB: 'jalen-hurts-phi' } }));
+});
 test('owner sees own unstarted picks', () =>
   assertSucceeds(getDoc(doc(as('bob'), pick('bob', 'wildcard_PHI')))));
 test('owner can list own picks', () =>
