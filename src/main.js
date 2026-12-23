@@ -10,7 +10,7 @@ import {
   deleteField, disableNetwork, enableNetwork, FieldPath, arrayUnion,
 } from 'firebase/firestore';
 import { ROUNDS, SLOTS, SLOT_POSITIONS, POSITIONS, basePoints, multiplierFor } from './scoring.js';
-import { syncOnce } from './espn.js';
+import { syncOnce, fetchPlayoffField, fetchRoster, planPool } from './espn.js';
 
 const ROUND_NAMES = { wildcard: 'Wild Card', divisional: 'Divisional', conference: 'Conference', superbowl: 'Super Bowl' };
 const STAT_FIELDS = [
@@ -878,11 +878,76 @@ function adminSeason() {
   </div>`;
 }
 
+// The playoffs are under way once any Wild Card game has kicked off: from then on the field is fixed.
+const playoffsStarted = () => currentRound() !== 'wildcard' || !!S.season?.seasonOver || allTeams().some((t) => started(t, 'wildcard'));
+const fieldLine = (teams) => ['AFC', 'NFC'].map((c) => `${c}: ${teams.filter((f) => f.conf === c).map((f) => `${f.seed} ${f.team}`).join(', ')}`);
+function fieldCard() {
+  const f = S.season?.field, locked = playoffsStarted();
+  const loaded = f?.loadedAt?.toDate ? `Loaded ${esc(when(f.loadedAt.toDate()))}` : '';
+  const clinched = f?.teams ? f.teams.filter((t) => t.clinched).length : 0;
+  return `<div class="card">
+    <h2>Playoff field</h2>
+    ${locked
+    ? '<p class="muted small">The playoffs have started, so the teams are fixed. This only adds players who have joined a playoff team\'s roster since the pool was loaded; nobody is removed.</p>'
+    : '<p class="muted small">Pulls the 14 teams in playoff position right now from ESPN\'s standings and loads their quarterbacks, running backs, receivers, tight ends, kickers and defenses. Teams that have dropped out are removed and any picks from them are cleared. Press it again whenever the picture changes, and once more when the regular season ends.</p>'}
+    ${f?.teams ? `<p class="small">${fieldLine(f.teams).map(esc).join('<br>')}<br><span class="muted">${loaded}${locked ? '' : ` · ${clinched} of 14 had clinched`}</span></p>` : `<p class="small muted">${S.players.size ? `Pool now: ${esc(allTeams().join(', '))}` : 'No teams loaded yet.'}</p>`}
+    <button class="primary" data-act="load-field" ${S.fieldBusy ? 'disabled' : ''}>${S.fieldBusy ? esc(S.fieldBusy) : locked ? 'Update rosters' : 'Load current playoff picture'}</button>
+  </div>`;
+}
+// "Load current playoff picture" / "Update rosters".
+async function loadField() {
+  if (S.fieldBusy) return;
+  const busy = (t) => { S.fieldBusy = t; render(true); };
+  try {
+    const locked = playoffsStarted();
+    const current = [...S.players.values()];
+    // Everyone's picks are loaded for the commissioner (the lineup counts on the Entries tab).
+    const everyPick = [...S.picks].flatMap(([uid, m]) => [...m].map(([id, slots]) => ({ uid, id, team: id.split('_')[1], slots })));
+    const picked = new Set(everyPick.flatMap((p) => Object.values(p.slots)));
+    let field = null, ask;
+    if (locked) {
+      const alive = allTeams().filter((t) => teamAlive(t, currentRound()));
+      if (!alive.length) return flash('No teams in the pool to update.', false);
+      ask = `Check ESPN for new players on ${alive.join(', ')}?\n\nNobody is removed.`;
+      field = alive.map((t) => ({ team: t, id: t }));
+    } else {
+      busy('Checking ESPN standings…');
+      field = await fetchPlayoffField();
+      const inNow = new Set(field.map((f) => f.team)), had = allTeams();
+      const out = had.filter((t) => !inNow.has(t)), fresh = field.map((f) => f.team).filter((t) => !had.includes(t));
+      const dead = everyPick.filter((p) => out.includes(p.team));
+      ask = `Load the playoff picture as it stands now?\n\n${fieldLine(field).join('\n')}\n\n`
+        + `${field.filter((f) => f.clinched).length} of 14 have clinched. The rest can still change; press this again if they do.\n\n`
+        + `Adds: ${fresh.join(', ') || 'no new teams'}\nRemoves: ${out.join(', ') || 'no teams'}`
+        + (dead.length ? `\n\nThis clears picks from those teams in ${new Set(dead.map((p) => p.uid)).size} lineup(s).` : '');
+    }
+    if (!confirm(ask)) return;
+    busy(`Loading ${field.length} rosters…`);
+    const rosters = await Promise.all(field.map((f) => fetchRoster(f.id)));
+    const plan = planPool(current, rosters, picked, locked);
+    busy('Saving…');
+    const dead = everyPick.filter((p) => plan.removedTeams.includes(p.team));
+    for (let i = 0; i < dead.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const p of dead.slice(i, i + 400)) batch.delete(doc(db, `${seasonPath}/entries/${p.uid}/picks/${p.id}`));
+      await batch.commit();
+    }
+    if (plan.removedTeams.length) await setDoc(doc(db, `${seasonPath}/public/teams`), { teams: Object.fromEntries(plan.removedTeams.map((t) => [t, deleteField()])) }, { merge: true });
+    await setDoc(doc(db, `${seasonPath}/public/players`), { players: plan.players });
+    if (!locked) {
+      await setDoc(doc(db, seasonPath), { field: { teams: field.map(({ team, conf, seed, clinched }) => ({ team, conf, seed, clinched })), loadedAt: serverTimestamp() } }, { merge: true });
+    }
+    S.fieldBusy = null;
+    flash(locked ? `Rosters updated: ${plan.added} new player${plan.added === 1 ? '' : 's'}.`
+      : `Playoff field loaded: 14 teams, ${Object.keys(plan.players).length} players.${plan.removedTeams.length ? ` Removed ${plan.removedTeams.join(', ')}.` : ''}`);
+  } finally { if (S.fieldBusy) { S.fieldBusy = null; render(true); } }
+}
+
 function adminPlayers() {
   const round = S.adminRound || currentRound();
   const teams = allTeams();
   const list = [...S.players.values()].sort((a, b) => a.team.localeCompare(b.team) || a.pos.localeCompare(b.pos) || a.name.localeCompare(b.name));
-  return `${adminRoundTabs(round)}
+  return `${fieldCard()}${adminRoundTabs(round)}
   <div class="card scroll">
     <h2>${ROUND_NAMES[round]}: kickoff times &amp; results</h2>
     <p class="muted small">Picks of a team's players lock and are revealed at that kickoff (your local time). Changes save right away.</p>
@@ -895,7 +960,7 @@ function adminPlayers() {
       </select></td></tr>`).join('')}</tbody></table>` : '<p class="muted">Teams appear once players are added.</p>'}
   </div>
   <div class="card">
-    <h2>Add players</h2>
+    <h2>Add players by hand</h2>
     <p class="muted small">One per line: <code>Name, POS, TEAM</code> — e.g. <code>Patrick Mahomes, QB, KC</code>. POS is QB, RB, WR, TE, K or DEF (one DEF per team, e.g. <code>Chiefs D/ST, DEF, KC</code>). You can paste straight from a spreadsheet (tabs work too).</p>
     <textarea id="bulk" placeholder="Patrick Mahomes, QB, KC&#10;Travis Kelce, TE, KC">${esc(S.bulk || '')}</textarea>
     <button class="primary" data-act="add-players">Add players</button>
@@ -1039,6 +1104,7 @@ document.addEventListener('click', async (ev) => {
         break;
       }
       case 'sync-now': await syncEspn(true); break;
+      case 'load-field': await loadField(); break;
       case 'install': if (installEvt) { installEvt.prompt(); await installEvt.userChoice; installEvt = null; render(); } break;
       case 'compact': S.compact = !S.compact; localStorage.setItem('compactBoard', S.compact ? '1' : ''); render(); break;
       case 'tracker-start':
