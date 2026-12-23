@@ -248,7 +248,7 @@ async function seedTest() {
   await LIVE('divisional').set({ stats: dv }, { merge: true });
   let batch;
 
-  const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'], K: ['K'], DEF: ['DEF'] };
+  const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE: ['TE'], FLEX: ['RB', 'WR', 'TE'], K: ['K'], DEF: ['DEF'] };
   const lineup = (keep = {}) => {
     const used = new Set(Object.values(keep)); const out = { ...keep };
     for (const [slot, pos] of Object.entries(SLOTS)) {
@@ -294,7 +294,7 @@ async function seedSimTeams(byeTeams, focusTeams = []) {
   const players = (await getPlayers()).filter((p) => !byeTeams.includes(p.team));
   let seed = 11;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'], K: ['K'], DEF: ['DEF'] };
+  const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE: ['TE'], FLEX: ['RB', 'WR', 'TE'], K: ['K'], DEF: ['DEF'] };
   const fake = [['Red Zone Rebels', 'Test Alex'], ['Hail Mary Hustlers', 'Test Blake'], ['Fourth & Long', 'Test Casey'],
     ['Pick Six Pack', 'Test Drew'], ['Blitz Brigade', 'Test Emery'], ['Two-Point Tuesdays', 'Test Finley'],
     ['Audible Antics', 'Test Gray'], ['Sack Lunch', 'Test Harper']];
@@ -472,7 +472,7 @@ async function simNextRound(focusTeams) {
   if (!to) throw new Error('Already at the Super Bowl');
   const players = await getPlayers();
   const byId = new Map(players.map((p) => [p.id, p]));
-  const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'], K: ['K'], DEF: ['DEF'] };
+  const SLOTS = { QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'], TE: ['TE'], FLEX: ['RB', 'WR', 'TE'], K: ['K'], DEF: ['DEF'] };
   let seed = 23;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   const tests = await db.collection(`seasons/${SEASON}/entries`).where('test', '==', true).get();

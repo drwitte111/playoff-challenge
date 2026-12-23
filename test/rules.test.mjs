@@ -33,6 +33,7 @@ beforeEach(async () => {
       'saquon-barkley-phi': { name: 'Saquon Barkley', pos: 'RB', team: 'PHI' },
       'aj-brown-phi': { name: 'A.J. Brown', pos: 'WR', team: 'PHI' },
       'josh-allen-buf': { name: 'Josh Allen', pos: 'QB', team: 'BUF' },
+      'dallas-goedert-phi': { name: 'Dallas Goedert', pos: 'TE', team: 'PHI' },
       'jake-elliott-phi': { name: 'Jake Elliott', pos: 'K', team: 'PHI' },
       'eagles-d-st-phi': { name: 'Eagles D/ST', pos: 'DEF', team: 'PHI' },
     } });
@@ -106,6 +107,10 @@ test('cannot drop a pick after his game started', () =>
   assertFails(deleteDoc(doc(as('alice'), pick('alice', 'wildcard_KC')))));
 test('cannot put another team\u2019s player in a bucket', () =>
   assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { QB: 'patrick-mahomes-kc' } })));
+test('the second tight end slot is gone', () =>
+  assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { TE2: 'dallas-goedert-phi' } })));
+test('the tight end slot takes a tight end', () =>
+  assertSucceeds(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { TE: 'dallas-goedert-phi' } })));
 test('cannot use an unknown slot name', () =>
   assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { QB2: 'jalen-hurts-phi' } })));
 test('cannot edit another user\u2019s picks', () =>

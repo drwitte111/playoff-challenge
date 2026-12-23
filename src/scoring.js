@@ -1,9 +1,9 @@
 // Scoring per NFL_Playoff_Challenge_Rules.docx
 export const ROUNDS = ['wildcard', 'divisional', 'conference', 'superbowl'];
-export const SLOTS = ['QB', 'RB1', 'RB2', 'WR1', 'WR2', 'TE1', 'TE2', 'FLEX', 'K', 'DEF'];
+export const SLOTS = ['QB', 'RB1', 'RB2', 'WR1', 'WR2', 'TE', 'FLEX', 'K', 'DEF'];
 export const SLOT_POSITIONS = {
   QB: ['QB'], RB1: ['RB'], RB2: ['RB'], WR1: ['WR'], WR2: ['WR'],
-  TE1: ['TE'], TE2: ['TE'], FLEX: ['RB', 'WR', 'TE'], K: ['K'], DEF: ['DEF'],
+  TE: ['TE'], FLEX: ['RB', 'WR', 'TE'], K: ['K'], DEF: ['DEF'],
 };
 export const POSITIONS = ['QB', 'RB', 'WR', 'TE', 'K', 'DEF'];
 
