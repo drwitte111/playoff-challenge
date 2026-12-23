@@ -20,6 +20,68 @@ async function getJson(url) {
   return r.json();
 }
 
+// The 14 teams in playoff position right now (seeds 1-7 in each conference), from ESPN's standings.
+//   -> [{ team: 'BUF', id: '2', conf: 'AFC', seed: 1, clinched: true }]
+export async function fetchPlayoffField() {
+  const d = await getJson('https://site.api.espn.com/apis/v2/sports/football/nfl/standings');
+  const out = [];
+  for (const c of d.children || []) {
+    for (const e of c.standings?.entries || []) {
+      const stat = (n) => (e.stats || []).find((s) => s.name === n);
+      const seed = Number(stat('playoffSeed')?.value);
+      if (seed >= 1 && seed <= 7) {
+        out.push({ team: e.team.abbreviation, id: e.team.id, conf: c.abbreviation, seed, clinched: /^[xyz*]/i.test(stat('clincher')?.displayValue || '') });
+      }
+    }
+  }
+  if (out.length !== 14) throw new Error(`ESPN's standings listed ${out.length} playoff teams instead of 14. Try again later.`);
+  return out.sort((a, b) => a.conf.localeCompare(b.conf) || a.seed - b.seed);
+}
+
+// One team's pool entries from its ESPN roster: QB/RB/WR/TE, kickers, and one defense ("Bills D/ST").
+// Injured players are included (they may be back for the playoffs); practice squads are not.
+//   team: abbreviation or ESPN team id  ->  { team: 'BUF', players: { <id>: {name, pos, team} } }
+const ROSTER_POS = { QB: 'QB', RB: 'RB', FB: 'RB', WR: 'WR', TE: 'TE', PK: 'K', K: 'K' };
+export async function fetchRoster(team) {
+  const d = await getJson(`${BASE}/teams/${team}/roster`);
+  const T = d.team?.abbreviation || String(team).toUpperCase();
+  const players = {};
+  const dst = `${d.team?.name || T} D/ST`;
+  players[playerSlug(`${dst}-${T}`)] = { name: dst, pos: 'DEF', team: T };
+  for (const g of d.athletes || []) {
+    if (!['offense', 'specialTeam', 'injuredReserveOrOut'].includes(g.position)) continue;
+    for (const a of g.items || []) {
+      const pos = ROSTER_POS[a.position?.abbreviation];
+      if (!pos || (a.status?.type && !['active', 'day-to-day'].includes(a.status.type))) continue;
+      players[playerSlug(`${a.displayName}-${T}`)] = { name: a.displayName, pos, team: T };
+    }
+  }
+  return { team: T, players };
+}
+
+// What loading a set of rosters does to the pool.
+//   current: [{id, name, pos, team}]   rosters: [fetchRoster()]   picked: Set(player ids in someone's lineup)
+//   addOnly: the playoffs are under way, so nothing is removed and no team is added.
+// Before the playoffs: teams not in `rosters` leave the pool; a kept team's players are its
+// current roster plus anyone already in a lineup.
+export function planPool(current, rosters, picked = new Set(), addOnly = false) {
+  const fresh = Object.assign({}, ...rosters.map((r) => r.players));
+  const teamsIn = new Set(rosters.map((r) => r.team)), had = new Set(current.map((p) => p.team));
+  const next = {};
+  for (const p of current) {
+    if (addOnly || (teamsIn.has(p.team) && (fresh[p.id] || picked.has(p.id)))) next[p.id] = { name: p.name, pos: p.pos, team: p.team };
+  }
+  let added = 0;
+  for (const [id, p] of Object.entries(fresh)) {
+    if (addOnly && !had.has(p.team)) continue;
+    if (!next[id]) added++;
+    next[id] = p;
+  }
+  return { players: next, added, dropped: current.filter((p) => !next[p.id]).length,
+    addedTeams: addOnly ? [] : [...teamsIn].filter((t) => !had.has(t)).sort(),
+    removedTeams: addOnly ? [] : [...had].filter((t) => !teamsIn.has(t)).sort() };
+}
+
 // This week's games. `round` is the playoff round for postseason weeks, or
 // `fallbackRound` (the season's current round) otherwise, so a regular-season
 // week can stand in for a round when testing.

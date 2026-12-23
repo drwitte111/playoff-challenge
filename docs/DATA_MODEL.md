@@ -9,6 +9,10 @@ secrets/github                                # { token }: admin-only; the Admin
 seasons/{seasonId}                            # e.g. "2026-27"
   name, entryOpen: bool, currentRound, seasonOver?: true
                                               # currentRound moves on by itself when its last game ends
+  field?: { teams: [{team, conf, seed, clinched}], loadedAt }
+                                              # set by Admin > Teams & players > "Load current playoff picture":
+                                              # ESPN's 14 seeded teams replace the pool; other teams and picks from them are removed.
+                                              # Once a Wild Card game has kicked off the button only adds new players.
 
   public/players                              # whole player pool in ONE document
     players: { <playerId>: { name, pos: QB|RB|WR|TE|K|DEF, team: "KC" } }   # one DEF per team ("Chiefs D/ST")

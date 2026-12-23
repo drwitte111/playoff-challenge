@@ -30,6 +30,7 @@ npm run admin -- seed-test                 # 8 fake teams with picks, kickoffs a
 npm run admin -- clear-test                # delete just the fake teams
 npm run admin -- prep-sim data/players-2026-sim.csv BUF,SF   # fresh sim: new pool + 8 fake Wild Card teams (keeps real entries)
 npm run admin -- sync-espn [--watch]       # pull kickoffs + stats from ESPN once (or every minute)
+npm run admin -- load-field [--apply]      # the Admin tab's "Load current playoff picture": 14 seeded teams replace the pool
 npm run admin -- add-team LAC              # add a team's QB/RB/WR/TE, kicker and defense from its ESPN roster
 npm run admin -- advance-round             # finish the current round now if all its games are final (normally automatic)
 npm run admin -- reseed-test SF,LAC        # replace the fake teams; each gets 2-3 players from those teams

@@ -29,7 +29,7 @@ import { initializeApp, applicationDefault } from 'firebase-admin/app';
 import { getFirestore, Timestamp, FieldValue } from 'firebase-admin/firestore';
 import { getAuth } from 'firebase-admin/auth';
 import { nameToEmail, normalizeName, pinToPassword, validPin } from '../src/names.js';
-import { syncOnce, playerSlug, fetchWeek, ROUND_WEEKS } from '../src/espn.js';
+import { syncOnce, fetchWeek, fetchRoster, fetchPlayoffField, planPool, ROUND_WEEKS } from '../src/espn.js';
 
 const PROJECT = process.env.FIREBASE_PROJECT || 'playoff-challenge-edb89';
 const SEASON = process.env.SEASON_ID || '2026-27';
@@ -165,26 +165,30 @@ if (cmd === 'init-season') {
   }
   process.exit(0);
 } else if (cmd === 'add-team') {
-  const T = (args[0] || '').toUpperCase();
-  const r = await fetch(`https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/${T}/roster`);
-  if (!r.ok) throw new Error(`ESPN roster ${r.status} for ${T}`);
-  const POS = { QB: 'QB', RB: 'RB', FB: 'RB', WR: 'WR', TE: 'TE', PK: 'K', K: 'K' };
-  const add = {}; let n = 0;
-  const roster = await r.json();
-  // One team defense / special teams entry per team, e.g. "Bills D/ST".
-  const dst = `${roster.team?.name || T} D/ST`;
-  add[playerSlug(`${dst}-${T}`)] = { name: dst, pos: 'DEF', team: T }; n++;
-  for (const g of roster.athletes || []) {
-    if (!['offense', 'specialTeam', 'injuredReserveOrOut'].includes(g.position)) continue; // injured may return for the playoffs
-    for (const a of g.items) {
-      const pos = POS[a.position?.abbreviation];
-      // Active and injured players (they may be back for the playoffs); not practice squad.
-      if (!pos || (a.status?.type && !['active', 'day-to-day'].includes(a.status.type))) continue;
-      add[playerSlug(`${a.displayName}-${T}`)] = { name: a.displayName, pos, team: T }; n++;
-    }
-  }
+  const { team: T, players: add } = await fetchRoster((args[0] || '').toUpperCase());
   await addPlayers(add);
-  console.log(`Added ${n} ${T} players`);
+  console.log(`Added ${Object.keys(add).length} ${T} players`);
+} else if (cmd === 'load-field') {
+  // Same as the Admin tab's "Load current playoff picture": the 14 teams in playoff position
+  // replace the pool, and picks from teams that dropped out are cleared. Dry run unless --apply.
+  const season = (await db.doc(`seasons/${SEASON}`).get()).data() || {};
+  const started = (season.currentRound || 'wildcard') !== 'wildcard' || [...(await getTeams()).values()].some((t) => t.kickoffs?.wildcard?.toMillis() <= Date.now());
+  if (started) throw new Error('The playoffs have started; the field is locked. Use add-team to add players.');
+  const field = await fetchPlayoffField();
+  const rosters = await Promise.all(field.map((f) => fetchRoster(f.id)));
+  const entries = (await db.collection(`seasons/${SEASON}/entries`).get()).docs;
+  const picks = (await Promise.all(entries.map((e) => e.ref.collection('picks').get()))).flatMap((q) => q.docs);
+  const picked = new Set(picks.flatMap((d) => Object.values(d.data().slots || {})));
+  const plan = planPool(await getPlayers(), rosters, picked);
+  const dead = picks.filter((d) => plan.removedTeams.includes(d.id.split('_')[1]));
+  console.log(['AFC', 'NFC'].map((c) => `${c}: ${field.filter((f) => f.conf === c).map((f) => `${f.seed} ${f.team}`).join(', ')}`).join('\n'));
+  console.log(`${field.filter((f) => f.clinched).length} of 14 clinched | adds ${plan.addedTeams.join(', ') || 'no teams'} | removes ${plan.removedTeams.join(', ') || 'no teams'} (${dead.length} pick buckets) | pool ${Object.keys(plan.players).length} players`);
+  if (!args.includes('--apply')) { console.log('Dry run. Add --apply to do it.'); process.exit(0); }
+  for (const d of dead) await d.ref.delete();
+  if (plan.removedTeams.length) await PUB('teams').set({ teams: Object.fromEntries(plan.removedTeams.map((t) => [t, FieldValue.delete()])) }, { merge: true });
+  await PUB('players').set({ players: plan.players });
+  await db.doc(`seasons/${SEASON}`).set({ field: { teams: field.map(({ team, conf, seed, clinched }) => ({ team, conf, seed, clinched })), loadedAt: Timestamp.now() } }, { merge: true });
+  console.log('Playoff field loaded.');
 } else if (cmd === 'reseed-test') {
   const qs = await db.collection(`seasons/${SEASON}/entries`).where('test', '==', true).get();
   for (const d of qs.docs) await db.recursiveDelete(d.ref);
@@ -206,7 +210,7 @@ if (cmd === 'init-season') {
   for (const d of qs.docs) await db.recursiveDelete(d.ref);
   console.log(`Deleted ${qs.size} test teams`);
 } else {
-  console.log('commands: sync-espn [--watch] | add-team <TEAM> | reseed-test [TEAMS] | prep-sim <csv> | init-season | load-players <csv> | reset-season | seed-test | clear-test | set-kickoff <round> <TEAM> <ISO> | create-user <name> <pin> | reset-pin <name> <pin> | make-admin <name>');
+  console.log('commands: sync-espn [--watch] | load-field [--apply] | add-team <TEAM> | reseed-test [TEAMS] | prep-sim <csv> | init-season | load-players <csv> | reset-season | seed-test | clear-test | set-kickoff <round> <TEAM> <ISO> | create-user <name> <pin> | reset-pin <name> <pin> | make-admin <name>');
 }
 
 // ---- test data ----
