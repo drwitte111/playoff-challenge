@@ -21,16 +21,30 @@ service cloud.firestore {
       let t = exists(path) ? get(path).data.get('teams', {}).get(team, {}) : {};
       return round in t.get('kickoffs', {}) && request.time >= t.kickoffs[round];
     }
-    // Player ids end in "-<team>" (e.g. patrick-mahomes-kc), so a bucket can
-    // only hold that team's players.
-    function slotOk(slots, k, team) {
-      return !(k in slots) || (slots[k] is string && slots[k].matches('.+-' + team.lower()));
+    // A round before the current one is over: all of its picks are public.
+    function roundIdx(r) {
+      return r == 'wildcard' ? 0 : r == 'divisional' ? 1 : r == 'conference' ? 2 : 3;
     }
-    function slotsOk(slots, team) {
+    function roundOver(sid, r) {
+      return roundIdx(r) < roundIdx(season(sid).get('currentRound', 'wildcard'));
+    }
+    // A slot holds a player from the pool (public/players) who is on this
+    // bucket's team and plays a position the slot allows.
+    function slotOk(slots, k, team, pool, positions) {
+      return !(k in slots) || (slots[k] is string && slots[k] in pool
+        && pool[slots[k]].team == team && pool[slots[k]].pos in positions);
+    }
+    // A player is always in his own team's bucket, so "no player twice in a
+    // bucket" means no player twice in a lineup.
+    function slotsOk(sid, slots, team) {
+      let pool = get(/databases/$(database)/documents/seasons/$(sid)/public/players).data.get('players', {});
       return slots.keys().hasOnly(['QB', 'RB1', 'RB2', 'WR1', 'WR2', 'TE1', 'TE2', 'FLEX'])
-        && slotOk(slots, 'QB', team) && slotOk(slots, 'RB1', team) && slotOk(slots, 'RB2', team)
-        && slotOk(slots, 'WR1', team) && slotOk(slots, 'WR2', team) && slotOk(slots, 'TE1', team)
-        && slotOk(slots, 'TE2', team) && slotOk(slots, 'FLEX', team);
+        && slots.values().toSet().size() == slots.size()
+        && slotOk(slots, 'QB', team, pool, ['QB'])
+        && slotOk(slots, 'RB1', team, pool, ['RB']) && slotOk(slots, 'RB2', team, pool, ['RB'])
+        && slotOk(slots, 'WR1', team, pool, ['WR']) && slotOk(slots, 'WR2', team, pool, ['WR'])
+        && slotOk(slots, 'TE1', team, pool, ['TE']) && slotOk(slots, 'TE2', team, pool, ['TE'])
+        && slotOk(slots, 'FLEX', team, pool, ['RB', 'WR', 'TE']);
     }
 
     // Admin-only settings, e.g. secrets/github { token } used by the Admin tab's
@@ -83,7 +97,8 @@ service cloud.firestore {
 
         // Picks are stored per round per NFL team: doc id "<round>_<TEAM>",
         // e.g. "wildcard_KC" = { slots: { QB: "patrick-mahomes-kc", TE1: ... } }.
-        // Each bucket locks and is revealed at that team's kickoff.
+        // Each bucket locks and is revealed at that team's kickoff; once the
+        // round is over, every bucket of that round is public.
         match /picks/{pickId} {
           function round() { return pickId.split('_')[0]; }
           function team() { return pickId.split('_')[1]; }
@@ -94,13 +109,13 @@ service cloud.firestore {
 
           allow list: if owner() || isAdmin();
           allow get: if signedIn() && validRound(round())
-            && (owner() || isAdmin() || kickedOff(sid, round(), team()));
+            && (owner() || isAdmin() || kickedOff(sid, round(), team()) || roundOver(sid, round()));
           allow create, update: if validRound(round()) && (isAdmin() || (
             owner() && isCurrent()
             && exists(/databases/$(database)/documents/seasons/$(sid)/entries/$(uid))
             && !kickedOff(sid, round(), team())
             && request.resource.data.keys().hasOnly(['slots', 'updatedAt'])
-            && slotsOk(request.resource.data.slots, team())
+            && slotsOk(sid, request.resource.data.slots, team())
           ));
           allow delete: if validRound(round())
             && (isAdmin() || (owner() && isCurrent() && !kickedOff(sid, round(), team())));

@@ -4,16 +4,23 @@ Replaces the spreadsheet tabs: `Data` → players + stats, `Teams` → entries +
 
 ```
 admins/{uid}                                  # exists = admin (add in console only)
+secrets/github                                # { token }: admin-only; the Admin tab's one-tap Start/Stop tracker
 
 seasons/{seasonId}                            # e.g. "2026-27"
-  name, entryOpen: bool, currentRound
+  name, entryOpen: bool, currentRound, seasonOver?: true
+                                              # currentRound moves on by itself when its last game ends
 
   public/players                              # whole player pool in ONE document
     players: { <playerId>: { name, pos: QB|RB|WR|TE, team: "KC" } }
 
   public/teams                                # every NFL team in ONE document
     teams: { <TEAM>: { eliminatedRound: null | "wildcard" | ...,
-                       kickoffs: { wildcard, divisional, ... } } }   # Timestamps; picks lock here
+                       kickoffs: { wildcard, divisional, ... },      # Timestamps; picks lock here
+                       opponents: { wildcard: "BUF", ... } } }       # for the Stats matchup filter
+
+  public/sync                                 # the tracker's heartbeat (Admin tab indicator)
+    state: running | starting | stopped, mode: auto | manual, startedAt, heartbeatAt,
+    detail, runId, runUrl, stoppedAt, reason, requestedAt
 
   live/{round}                                # ONE document per round
     stats: { <playerId>: { passYds, rushYds, rec, recYds, td, turnovers, manual?, source? } }
@@ -35,12 +42,23 @@ seasons/{seasonId}                            # e.g. "2026-27"
 | Read anything | Any signed-in user |
 | Create own entry | Signed-in user, while `entryOpen` is true |
 | Rename own team | Owner |
-| Set / change a pick | Owner, until that player's team kicks off |
-| See someone else's pick | Everyone, once that player's team kicks off (the app hides them from the commissioner too; the database still lets admins read them so the Entries tab can show who has submitted) |
+| Set / change a pick | Owner, in the current round only, until that player's team kicks off |
+| See someone else's pick | Everyone, once that player's team kicks off, or once the round is over (the app hides them from the commissioner too; the database still lets admins read them so the Entries tab can show who has submitted) |
+| GitHub key for the tracker button | Admin only |
 | Players, stats, team results, kickoff times | Admin only |
 | Make someone admin | Firebase console only |
 
-Rules also check that a bucket only holds its own team's players. Position-to-slot checks (e.g. a WR in the QB slot) are done in the app.
+Rules also check every pick against the player pool: the player exists, is on the bucket's team,
+plays a position the slot allows, and is not used twice.
+
+## Rounds
+
+Only the current round's lineup can be changed. When every game of the round is final the sync
+(`finishRound` in `scripts/admin.mjs`) marks the losers out, makes the finished round's remaining
+hidden picks public (Wild Card bye teams never kick off, so their picks are only revealed here),
+copies each lineup's players whose teams are still alive into the next round, and moves
+`currentRound` on. A player from a bye team picked in the Wild Card scores nothing that week and is
+at x2 in the Divisional round.
 
 ## Scoring (`src/scoring.js`)
 
