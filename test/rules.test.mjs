@@ -23,7 +23,7 @@ beforeEach(async () => {
   await env.withSecurityRulesDisabled(async (ctx) => {
     const db = ctx.firestore();
     await setDoc(doc(db, 'admins/admin'), {});
-    await setDoc(doc(db, S), { entryOpen: true });
+    await setDoc(doc(db, S), { entryOpen: true, lineupsOpen: true });
     // KC's wild card game has started; PHI's hasn't. BUF has no kickoff set.
     await setDoc(doc(db, `${S}/public/teams`), { teams: { KC: { kickoffs: { wildcard: past } }, PHI: { kickoffs: { wildcard: future } } } });
     await setDoc(doc(db, `${S}/public/players`), { players: {
@@ -121,12 +121,20 @@ test('admin can fix a locked pick', () =>
 // Visibility per player game
 test('others see a pick once his game started', () =>
   assertSucceeds(getDoc(doc(as('alice'), pick('bob', 'wildcard_KC')))));
+test('nobody sets a lineup before the league is started', async () => {
+  await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), S), { entryOpen: true }));
+  await assertFails(setDoc(doc(as('bob'), pick('bob', 'wildcard_PHI')), { slots: { QB: 'jalen-hurts-phi' } }));
+  await assertSucceeds(setDoc(doc(as('carl'), `${S}/entries/carl`), { teamName: 'C', ownerName: 'Carl' })); // joining is still open
+  await assertSucceeds(setDoc(doc(as('admin'), pick('bob', 'wildcard_PHI')), { slots: { QB: 'jalen-hurts-phi' } }));
+});
+test('lineups open once the league is started', () =>
+  assertSucceeds(setDoc(doc(as('bob'), pick('bob', 'wildcard_PHI')), { slots: { QB: 'jalen-hurts-phi' } })));
 test('others cannot see a pick before his game', () =>
   assertFails(getDoc(doc(as('alice'), pick('bob', 'wildcard_PHI')))));
 test('a bye team’s pick stays hidden while the round is on', () =>
   assertFails(getDoc(doc(as('alice'), pick('bob', 'wildcard_BUF')))));
 test('once a round is over all of its picks are public', async () => {
-  await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), S), { entryOpen: true, currentRound: 'divisional' }));
+  await env.withSecurityRulesDisabled((ctx) => setDoc(doc(ctx.firestore(), S), { entryOpen: true, lineupsOpen: true, currentRound: 'divisional' }));
   await assertSucceeds(getDoc(doc(as('alice'), pick('bob', 'wildcard_BUF'))));
   await assertSucceeds(getDoc(doc(as('alice'), pick('bob', 'wildcard_PHI'))));
   await assertFails(setDoc(doc(as('bob'), pick('bob', 'wildcard_PHI')), { slots: { QB: 'jalen-hurts-phi' } }));

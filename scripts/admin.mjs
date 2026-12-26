@@ -100,7 +100,7 @@ if (cmd === 'init-season') {
   const id = args[0] || SEASON;
   const ref = db.doc(`seasons/${id}`);
   if ((await ref.get()).exists) { console.log(`seasons/${id} already exists; left unchanged`); process.exit(0); }
-  await ref.set({ name: `${id} NFL Playoff Challenge`, entryOpen: true, currentRound: 'wildcard', locks: {}, createdAt: FieldValue.serverTimestamp() });
+  await ref.set({ name: `${id} NFL Playoff Challenge`, entryOpen: true, lineupsOpen: false, currentRound: 'wildcard', locks: {}, createdAt: FieldValue.serverTimestamp() });
   console.log(`Created seasons/${id}`);
 } else if (cmd === 'create-user') {
   const [name, pin] = args;
@@ -134,7 +134,7 @@ if (cmd === 'init-season') {
     await db.recursiveDelete(ref);
     console.log(`Deleted ${c} (${n})`);
   }
-  await db.doc(`seasons/${SEASON}`).update({ locks: FieldValue.delete(), currentRound: 'wildcard', entryOpen: true });
+  await db.doc(`seasons/${SEASON}`).update({ locks: FieldValue.delete(), currentRound: 'wildcard', entryOpen: true, lineupsOpen: true });
   console.log('Season reset: Wild Card round, signups open, no kickoffs or stats');
 } else if (cmd === 'set-kickoff') {
   const [round, team, when] = args;
@@ -153,7 +153,7 @@ if (cmd === 'init-season') {
   console.log(`Removed ${tests.size} test teams; cleared picks for ${real.size} real entries; cleared players, stats, kickoffs`);
   const rows = readFileSync(args[0], 'utf8').split('\n').map((l) => l.split(',').map((x) => x.trim())).filter((r) => r.length === 3);
   await addPlayers(Object.fromEntries(rows.map(([name, pos, team]) => [slugOf(`${name}-${team}`), { name, pos, team }])));
-  await db.doc(`seasons/${SEASON}`).set({ currentRound: 'wildcard', entryOpen: true, locks: FieldValue.delete() }, { merge: true });
+  await db.doc(`seasons/${SEASON}`).set({ currentRound: 'wildcard', entryOpen: true, lineupsOpen: true, locks: FieldValue.delete() }, { merge: true });
   console.log(`Loaded ${rows.length} players; round set to Wild Card`);
   await seedSimTeams(args[1] ? args[1].split(',') : []);
 } else if (cmd === 'sync-espn') {
@@ -172,6 +172,7 @@ if (cmd === 'init-season') {
   // Same as the Admin tab's "Load current playoff picture": the 14 teams in playoff position
   // replace the pool, and picks from teams that dropped out are cleared. Dry run unless --apply.
   const season = (await db.doc(`seasons/${SEASON}`).get()).data() || {};
+  if (season.lineupsOpen) throw new Error('The league has been started; the field is locked. Use add-team to add players.');
   const started = (season.currentRound || 'wildcard') !== 'wildcard' || [...(await getTeams()).values()].some((t) => t.kickoffs?.wildcard?.toMillis() <= Date.now());
   if (started) throw new Error('The playoffs have started; the field is locked. Use add-team to add players.');
   const field = await fetchPlayoffField();
@@ -232,7 +233,7 @@ async function seedTest() {
   });
   await setKickoffs(Object.fromEntries(teams.map((t) => [t, { eliminatedRound: null,
     kickoffs: { wildcard: ts(kick.wildcard[t]), divisional: ts(kick.divisional[t]) } }])));
-  await db.doc(`seasons/${SEASON}`).set({ currentRound: 'divisional', entryOpen: true }, { merge: true });
+  await db.doc(`seasons/${SEASON}`).set({ currentRound: 'divisional', entryOpen: true, lineupsOpen: true }, { merge: true });
 
   // Stat lines by position
   const line = (pos, scale = 1) => {

@@ -486,7 +486,7 @@ function viewStandings() {
     </tr>`).join('');
   const mine = S.entries.get(me);
   return `${installCard()}${seasonBanner()}
-    ${!mine && S.season?.entryOpen ? `<div class="card cta row"><div><b>You're not in yet.</b><div class="muted small">Pick a team name and your lineup.</div></div><div class="spacer"></div><a class="btn primary" href="#/lineup">Join the pool</a></div>` : ''}
+    ${!mine && S.season?.entryOpen ? `<div class="card cta row"><div><b>You're not in yet.</b><div class="muted small">${lineupsOpen() ? 'Pick a team name and your lineup.' : 'Pick a team name now. Lineups open when the playoff field is final.'}</div></div><div class="spacer"></div><a class="btn primary" href="#/lineup">Join the pool</a></div>` : ''}
     ${podium}
     <div class="card scroll">
       <div class="row"><h2 class="h">Standings</h2><div class="spacer"></div><a href="#/board" class="link">Everyone's picks →</a></div>
@@ -638,6 +638,18 @@ function viewLineup() {
       <p class="muted">Pick a team name. You can change it later.</p>
       <div class="row"><input id="teamName" maxlength="40" placeholder="Team name" value="${esc(S.newTeamName)}" />
       <button class="primary" data-act="join">Join</button></div></div>`;
+  }
+  if (!lineupsOpen()) {
+    return `${seasonBanner()}
+    <div class="card">
+      <div class="row"><h1 style="margin:0">${esc(entry.teamName)}</h1>
+        <button data-act="rename" class="small">Rename</button></div>
+    </div>
+    <div class="card">
+      <h2 style="margin:0">You're in</h2>
+      <p>🔒 Lineups aren't open yet.</p>
+      <p class="muted small">The commissioner opens them once the playoff teams are final, after the last regular-season games. Check back then to pick your ${LINEUP_SIZE}: 7 players, a kicker and a defense.</p>
+    </div>`;
   }
   const round = S.draftRound || currentRound();
   const lu = lineupsOf(me);
@@ -879,27 +891,66 @@ function adminSeason() {
 }
 
 // The playoffs are under way once any Wild Card game has kicked off: from then on the field is fixed.
+// Lineups are closed until the commissioner starts the league, which also fixes the field.
+const lineupsOpen = () => !!S.season?.lineupsOpen;
 const playoffsStarted = () => currentRound() !== 'wildcard' || !!S.season?.seasonOver || allTeams().some((t) => started(t, 'wildcard'));
 const fieldLine = (teams) => ['AFC', 'NFC'].map((c) => `${c}: ${teams.filter((f) => f.conf === c).map((f) => `${f.seed} ${f.team}`).join(', ')}`);
 function fieldCard() {
-  const f = S.season?.field, locked = playoffsStarted();
+  const f = S.season?.field, open = lineupsOpen(), kicked = playoffsStarted(), locked = open || kicked;
+  const since = S.season?.startedAt?.toDate ? ` ${esc(when(S.season.startedAt.toDate()))}` : '';
+  const status = open
+    ? `<p class="small"><b>🟢 League started${since}.</b> Lineups are open.</p>`
+    : '<p class="small"><b>🔒 League not started.</b> People can join and name their team, but nobody can set a lineup yet.</p>';
   const loaded = f?.loadedAt?.toDate ? `Loaded ${esc(when(f.loadedAt.toDate()))}` : '';
   const clinched = f?.teams ? f.teams.filter((t) => t.clinched).length : 0;
   return `<div class="card">
     <h2>Playoff field</h2>
+    ${status}
     ${locked
-    ? '<p class="muted small">The playoffs have started, so the teams are fixed. This only adds players who have joined a playoff team\'s roster since the pool was loaded; nobody is removed.</p>'
-    : '<p class="muted small">Pulls the 14 teams in playoff position right now from ESPN\'s standings and loads their quarterbacks, running backs, receivers, tight ends, kickers and defenses. Teams that have dropped out are removed and any picks from them are cleared. Press it again whenever the picture changes, and once more when the regular season ends.</p>'}
+    ? '<p class="muted small">The teams are fixed. <b>Update rosters</b> only adds players who have joined a playoff team\'s roster since the pool was loaded; nobody is removed.</p>'
+    : '<p class="muted small"><b>1.</b> Load the playoff picture: the 14 teams in playoff position right now, from ESPN\'s standings, with their quarterbacks, running backs, receivers, tight ends, kickers and defenses. Press it as often as you like while the picture changes.<br><b>2.</b> When the regular season is over and the 14 teams are final, start the league. That opens lineups for everyone.</p>'}
     ${f?.teams ? `<p class="small">${fieldLine(f.teams).map(esc).join('<br>')}<br><span class="muted">${loaded}${locked ? '' : ` · ${clinched} of 14 had clinched`}</span></p>` : `<p class="small muted">${S.players.size ? `Pool now: ${esc(allTeams().join(', '))}` : 'No teams loaded yet.'}</p>`}
-    <button class="primary" data-act="load-field" ${S.fieldBusy ? 'disabled' : ''}>${S.fieldBusy ? esc(S.fieldBusy) : locked ? 'Update rosters' : 'Load current playoff picture'}</button>
+    <div class="row" style="flex-wrap:wrap;gap:8px">
+      <button class="${locked ? 'primary' : ''}" data-act="load-field" ${S.fieldBusy ? 'disabled' : ''}>${S.fieldBusy && S.fieldBusy !== 'start' ? esc(S.fieldBusy) : locked ? 'Update rosters' : 'Load current playoff picture'}</button>
+      ${open ? '' : `<button class="primary" data-act="start-league" ${S.fieldBusy ? 'disabled' : ''}>${S.fieldBusy === 'start' ? 'Checking ESPN…' : 'Start the league'}</button>`}
+      ${open && !kicked ? `<button class="ghost small" data-act="stop-league" ${S.fieldBusy ? 'disabled' : ''}>Close lineups again</button>` : ''}
+    </div>
   </div>`;
 }
+// "Start the league": the field is final, lineups open. Checks the pool against ESPN first.
+async function startLeague() {
+  if (S.fieldBusy) return;
+  const mine = allTeams();
+  if (!mine.length) return flash('Load the playoff picture first.', false);
+  S.fieldBusy = 'start'; render(true);
+  try {
+    const warn = [];
+    try {
+      const field = await fetchPlayoffField();
+      const now = field.map((f) => f.team);
+      const extra = mine.filter((t) => !now.includes(t)), missing = now.filter((t) => !mine.includes(t));
+      if (extra.length || missing.length) {
+        warn.push(`⚠ The loaded teams don't match ESPN's standings right now${missing.length ? `\n   Not loaded: ${missing.join(', ')}` : ''}${extra.length ? `\n   Loaded but not in playoff position: ${extra.join(', ')}` : ''}\n   Cancel and press "Load current playoff picture" first.`);
+      }
+      const open = field.filter((f) => !f.clinched).map((f) => f.team);
+      if (open.length) warn.push(`⚠ ESPN shows ${open.length} of the 14 have not clinched yet (${open.join(', ')}). The field may still change.`);
+    } catch { warn.push('⚠ Could not reach ESPN to double-check the teams.'); }
+    const ask = `Start the league with these ${mine.length} teams?\n\n${mine.join(', ')}\n\n`
+      + (warn.length ? `${warn.join('\n\n')}\n\n` : '✓ Matches ESPN: all 14 teams have clinched.\n\n')
+      + 'This opens lineups for everyone and fixes the teams.';
+    if (!confirm(ask)) return;
+    await setDoc(doc(db, seasonPath), { lineupsOpen: true, startedAt: serverTimestamp() }, { merge: true });
+    S.fieldBusy = null;
+    flash('League started. Lineups are open.');
+  } finally { if (S.fieldBusy) { S.fieldBusy = null; render(true); } }
+}
+
 // "Load current playoff picture" / "Update rosters".
 async function loadField() {
   if (S.fieldBusy) return;
   const busy = (t) => { S.fieldBusy = t; render(true); };
   try {
-    const locked = playoffsStarted();
+    const locked = lineupsOpen() || playoffsStarted();
     const current = [...S.players.values()];
     // Everyone's picks are loaded for the commissioner (the lineup counts on the Entries tab).
     const everyPick = [...S.picks].flatMap(([uid, m]) => [...m].map(([id, slots]) => ({ uid, id, team: id.split('_')[1], slots })));
@@ -1105,6 +1156,13 @@ document.addEventListener('click', async (ev) => {
       }
       case 'sync-now': await syncEspn(true); break;
       case 'load-field': await loadField(); break;
+      case 'start-league': await startLeague(); break;
+      case 'stop-league':
+        if (confirm('Close lineups again?\n\nNobody can change a lineup until you start the league again. Lineups already saved are kept.')) {
+          await setDoc(doc(db, seasonPath), { lineupsOpen: false }, { merge: true });
+          flash('Lineups closed. Start the league again when the teams are final.');
+        }
+        break;
       case 'install': if (installEvt) { installEvt.prompt(); await installEvt.userChoice; installEvt = null; render(); } break;
       case 'compact': S.compact = !S.compact; localStorage.setItem('compactBoard', S.compact ? '1' : ''); render(); break;
       case 'tracker-start':
