@@ -7,7 +7,10 @@ admins/{uid}                                  # exists = admin (add in console o
 secrets/github                                # { token }: admin-only; the Admin tab's one-tap Start/Stop tracker
 
 seasons/{seasonId}                            # e.g. "2026-27"
-  name, entryOpen: bool, currentRound, seasonOver?: true
+  name, entryOpen: bool, lineupsOpen?: bool, startedAt?, currentRound, seasonOver?: true
+                                              # lineupsOpen: set by Admin > Teams & players > "Start the league".
+                                              # Until then people can join but only the commissioner can write picks,
+                                              # and the playoff field can still be reloaded. Afterwards the teams are fixed.
                                               # currentRound moves on by itself when its last game ends
   field?: { teams: [{team, conf, seed, clinched}], loadedAt }
                                               # set by Admin > Teams & players > "Load current playoff picture":

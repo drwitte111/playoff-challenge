@@ -106,7 +106,12 @@ service cloud.firestore {
           function owner() { return signedIn() && request.auth.uid == uid; }
           // Only the current round's lineup can be changed; the next round opens
           // when the last game of this one ends (the ESPN sync advances it).
-          function isCurrent() { return round() == season(sid).get('currentRound', 'wildcard'); }
+          // Nobody but the commissioner sets a lineup until the league is started
+          // (Admin > Teams & players > "Start the league"), i.e. the playoff field is final.
+          function isCurrent() {
+            return season(sid).get('lineupsOpen', false) == true
+              && round() == season(sid).get('currentRound', 'wildcard');
+          }
 
           allow list: if owner() || isAdmin();
           allow get: if signedIn() && validRound(round())
