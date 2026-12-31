@@ -88,6 +88,22 @@ tr.me td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
   font-size: 13px; font-weight: 800; color: #fff; letter-spacing: .02em;
   background: linear-gradient(135deg, hsl(var(--h) 70% 55%), hsl(calc(var(--h) + 40) 70% 40%)); box-shadow: 0 0 0 2px rgba(255,255,255,.08); }
 .avatar.lg { width: 58px; height: 58px; font-size: 20px; }
+/* Paid badge: a green $ on the corner of the circle */
+.avatar { position: relative; }
+.avatar .paid { position: absolute; right: -5px; bottom: -4px; width: 17px; height: 17px; border-radius: 50%; display: grid; place-items: center;
+  background: #16a34a; color: #fff; font: 800 11px/1 system-ui, sans-serif; font-style: normal; box-shadow: 0 0 0 2px #0b1220; }
+.avatar.lg .paid { width: 22px; height: 22px; font-size: 14px; right: -4px; bottom: -3px; }
+.paid-in { display: none; margin-left: 4px; width: 14px; height: 14px; border-radius: 50%; place-items: center; vertical-align: middle;
+  background: #16a34a; color: #fff; font: 800 9.5px/1 system-ui, sans-serif; font-style: normal; }
+.paid-in.on { display: inline-grid; margin: 0 4px 0 0; }
+.board.is-compact .teamcell .paid-in { display: inline-grid; width: 11px; height: 11px; font-size: 8px; margin-left: 2px; }
+.pill.paidpill { background: rgba(22,163,74,.2); border: 1px solid rgba(74,222,128,.5); color: #86efac; font-weight: 700; }
+.teamhead { gap: 14px; margin-bottom: 10px; }
+.paidnote { margin: 4px 0 8px; }
+.paidbox { display: inline-flex; align-items: center; gap: 6px; padding: 6px 4px; cursor: pointer; }
+.paidbox input { width: 22px; height: 22px; accent-color: #16a34a; }
+.paidbox span { color: var(--muted); font-weight: 700; }
+.paidbox input:checked + span { color: #4ade80; }
 
 /* Scoreboard header */
 .scoreboard { position: relative; display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: center; overflow: hidden;
@@ -198,6 +214,7 @@ details summary { cursor: pointer; }
   .avatar.lg { width: 46px; height: 46px; font-size: 16px; }
   .board .sticky { min-width: 140px; }
   .board .teamcell .avatar { display: none; }
+  .board .teamcell .paid-in { display: inline-grid; }
 }
 
 /* Multiplier colors, matching the original spreadsheet */

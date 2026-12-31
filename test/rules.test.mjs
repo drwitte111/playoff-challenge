@@ -53,6 +53,13 @@ const pick = (owner, id) => `${S}/entries/${owner}/picks/${id}`;
 test('signed-out users read nothing', () => assertFails(getDoc(doc(as(null), S))));
 test('user creates own entry', () =>
   assertSucceeds(setDoc(doc(as('carl'), `${S}/entries/carl`), { teamName: 'C', ownerName: 'Carl' })));
+test('user cannot join already marked paid', () =>
+  assertFails(setDoc(doc(as('carl'), `${S}/entries/carl`), { teamName: 'C', ownerName: 'Carl', paid: true })));
+test('only the commissioner marks an entry paid', async () => {
+  await assertFails(setDoc(doc(as('bob'), `${S}/entries/bob`), { paid: true }, { merge: true }));
+  await assertSucceeds(setDoc(doc(as('admin'), `${S}/entries/bob`), { paid: true }, { merge: true }));
+  await assertSucceeds(setDoc(doc(as('bob'), `${S}/entries/bob`), { teamName: 'Still Paid' }, { merge: true })); // renaming keeps it
+});
 test('user cannot create entry for someone else', () =>
   assertFails(setDoc(doc(as('carl'), `${S}/entries/dave`), { teamName: 'D' })));
 test('user cannot write stats', () =>

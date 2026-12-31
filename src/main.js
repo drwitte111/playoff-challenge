@@ -359,17 +359,21 @@ function renderHeader() {
     ? links.map(([k, label, ico]) => `<a href="#/${k}" class="${r === k || (r === 'team' && k === 'standings') ? 'on' : ''}"><span class="ico">${ico}</span><span>${label}</span></a>`).join('')
     : '';
   document.getElementById('user').innerHTML = S.user
-    ? `<details class="usermenu"><summary>${avatar(S.user.displayName || '?')}<span class="uname">${esc(S.user.displayName || '')}</span></summary>
+    ? `<details class="usermenu"><summary>${avatar(S.user.displayName || '?', '', !!S.entries.get(S.user.uid)?.paid)}<span class="uname">${esc(S.user.displayName || '')}</span></summary>
         <div class="menu"><button data-act="changepin">Change PIN</button><button data-act="signout">Sign out</button></div></details>`
     : '';
 }
 
 // Colored initials circle, stable per name.
-function avatar(name, size = '') {
+// An entry's circle, with a small green $ badge once the commissioner has marked it paid.
+const entryAvatar = (e, size = '') => avatar(e.ownerName || e.teamName, size, !!e.paid);
+// The same $ for places where the circle is hidden (the Board on a phone).
+const paidMark = (e) => (e.paid ? '<i class="paid-in" title="Paid">$</i>' : '');
+function avatar(name, size = '', paid = false) {
   const words = String(name).trim().split(/\s+/);
   const ini = ((words[0]?.[0] || '') + (words[1]?.[0] || '')).toUpperCase() || '?';
   let h = 0; for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return `<span class="avatar ${size}" style="--h:${h % 360}">${esc(ini)}</span>`;
+  return `<span class="avatar ${size}" style="--h:${h % 360}">${esc(ini)}${paid ? '<i class="paid" title="Paid">$</i>' : ''}</span>`;
 }
 
 // ---------- install to home screen ----------
@@ -472,7 +476,7 @@ function viewStandings() {
   const podium = rows.length >= 3 ? `<div class="podium">${[rows[1], rows[0], rows[2]].map(({ e, s, rank }) => `
       <a class="pod pod-${rank}" href="#/team/${esc(e.id)}">
         <div class="pod-medal">${medal(rank)}</div>
-        ${avatar(e.ownerName || e.teamName, 'lg')}
+        ${entryAvatar(e, 'lg')}
         <div class="pod-team">${esc(e.teamName)}</div>
         <div class="pod-owner">${esc(e.ownerName || '')}</div>
         <div class="pod-pts">${fmt(s.total)}<span>pts</span></div>
@@ -480,7 +484,7 @@ function viewStandings() {
   const leader = rows[0]?.s.total || 0;
   const body = rows.map(({ e, s, rank }) => `<tr class="${e.id === me ? 'me' : ''}">
       <td class="rank">${medal(rank)}</td>
-      <td><a class="teamcell" href="#/team/${esc(e.id)}">${avatar(e.ownerName || e.teamName)}<span><b>${esc(e.teamName)}</b><small>${esc(e.ownerName || '')}</small></span></a></td>
+      <td><a class="teamcell" href="#/team/${esc(e.id)}">${entryAvatar(e)}<span><b>${esc(e.teamName)}</b><small>${esc(e.ownerName || '')}</small></span></a></td>
       ${ROUNDS.map((r) => `<td class="num hide-sm">${s.byRound[r] != null ? fmt(s.byRound[r]) : '<span class="muted">–</span>'}</td>`).join('')}
       <td class="num total"><b>${fmt(s.total)}</b>${rank > 1 && leader ? `<small>−${fmt(leader - s.total)}</small>` : ''}</td>
     </tr>`).join('');
@@ -490,6 +494,7 @@ function viewStandings() {
     ${podium}
     <div class="card scroll">
       <div class="row"><h2 class="h">Standings</h2><div class="spacer"></div><a href="#/board" class="link">Everyone's picks →</a></div>
+      ${rows.some(({ e }) => e.paid) ? '<p class="muted small paidnote"><i class="paid-in on">$</i> = paid in, playing for the money</p>' : ''}
       ${rows.length ? `<table class="standings">
         <thead><tr><th>#</th><th>Team</th>${ROUNDS.map((r) => `<th class="num hide-sm">${ROUND_NAMES[r]}</th>`).join('')}<th class="num">Total</th></tr></thead>
         <tbody>${body}</tbody></table>`
@@ -549,7 +554,7 @@ function viewBoard() {
       ${rows.length ? `<table>
         <thead><tr><th class="sticky">Team</th>${SLOTS.map((s) => `<th>${s}</th>`).join('')}<th class="num rdcol">Rd</th><th class="num">Total</th></tr></thead>
         <tbody>${rows.map(({ e, s }) => `<tr class="${e.id === me ? 'me' : ''}">
-          <td class="sticky"><a class="teamcell" href="#/team/${esc(e.id)}">${avatar(e.ownerName || e.teamName)}<span><b>${esc(e.teamName)}</b><small>${esc(e.ownerName || '')}</small></span></a></td>
+          <td class="sticky"><a class="teamcell" href="#/team/${esc(e.id)}">${entryAvatar(e)}<span><b>${esc(e.teamName)}${paidMark(e)}</b><small>${esc(e.ownerName || '')}</small></span></a></td>
           ${SLOTS.map((slot) => pickCell(e.id, s.lu, round, slot)).join('')}
           <td class="num rdcol">${s.byRound[round] != null ? fmt(s.byRound[round]) : '–'}</td>
           <td class="num"><b>${fmt(s.total)}</b><small class="rdsub">Rd ${s.byRound[round] != null ? fmt1(s.byRound[round]) : '–'}</small></td></tr>`).join('')}
@@ -559,7 +564,7 @@ function viewBoard() {
     <div class="board-cards ${S.compact ? 'is-compact' : ''}">
       <div class="rotate-hint">📱↻ Turn your phone sideways for the full board table</div>
       ${rows.map(({ e, s, rank }) => `<div class="card bcard ${e.id === me ? 'me' : ''}">
-        <a class="bhead" href="#/team/${esc(e.id)}"><span class="rank">${rank}</span>${avatar(e.ownerName || e.teamName)}
+        <a class="bhead" href="#/team/${esc(e.id)}"><span class="rank">${rank}</span>${entryAvatar(e)}
           <span class="bname"><b>${esc(e.teamName)}</b><small>${esc(e.ownerName || '')}</small></span>
           <span class="bpts"><b>${s.byRound[round] != null ? fmt(s.byRound[round]) : '–'}</b><small>${fmt(s.total)} total</small></span></a>
         <div class="chips">${SLOTS.map((slot) => pickChip(e.id, s.lu, round, slot)).join('')}</div>
@@ -595,7 +600,9 @@ function viewTeam(uid) {
       <table class="teamtable"><thead><tr><th>Slot</th><th>Player</th><th class="num">Mult</th><th class="num">Pts</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }).join('');
   return `<p><a href="#/">← Standings</a></p>
-    <h1>${esc(e.teamName)} <span class="muted small">${esc(e.ownerName || '')} · ${fmt(total)} pts</span></h1>
+    <div class="row teamhead">${entryAvatar(e, 'lg')}
+      <h1 style="margin:0">${esc(e.teamName)} <span class="muted small">${esc(e.ownerName || '')} · ${fmt(total)} pts</span></h1></div>
+    ${e.paid ? '<p class="small"><span class="pill paidpill">$ Paid</span> <span class="muted">Playing for the money.</span></p>' : ''}
     ${rounds || '<div class="card muted">No picks to show yet.</div>'}`;
 }
 
@@ -1061,11 +1068,13 @@ function adminEntries() {
   const cr = currentRound();
   const list = [...S.entries.values()].sort((a, b) => a.teamName.localeCompare(b.teamName));
   return `<div class="card scroll">
-    <h2>Entries <span class="muted small">${list.length}</span></h2>
-    <table><thead><tr><th>Team</th><th>Owner</th><th>${ROUND_NAMES[cr]} lineup</th></tr></thead><tbody>
+    <h2>Entries <span class="muted small">${list.length} · ${list.filter((e) => e.paid).length} paid</span></h2>
+    <p class="muted small">Tick <b>Paid</b> when someone's money is in. Everyone then sees a green $ on that person's circle.</p>
+    <table><thead><tr><th>Paid</th><th>Team</th><th>Owner</th><th>${ROUND_NAMES[cr]} lineup</th></tr></thead><tbody>
     ${list.map((e) => {
       const n = Object.values(lineupsOf(e.id, true)[cr]?.slots || {}).filter(Boolean).length;
-      return `<tr><td><a href="#/team/${esc(e.id)}">${esc(e.teamName)}</a>${e.test ? ' <span class="pill locked">test</span>' : ''}</td><td>${esc(e.ownerName || '')}</td>
+      return `<tr><td><label class="paidbox"><input type="checkbox" data-paid="${esc(e.id)}" ${e.paid ? 'checked' : ''} aria-label="${esc(e.ownerName || e.teamName)} paid"/><span>$</span></label></td>
+        <td><a href="#/team/${esc(e.id)}">${esc(e.teamName)}</a>${e.test ? ' <span class="pill locked">test</span>' : ''}</td><td>${esc(e.ownerName || '')}</td>
         <td>${n === LINEUP_SIZE ? '✅ Complete' : n ? `⚠️ ${n}/${LINEUP_SIZE}` : '❌ Not submitted'}</td></tr>`;
     }).join('')}
     </tbody></table>
@@ -1227,6 +1236,10 @@ document.addEventListener('change', async (ev) => {
     } else if (t.id === 'liveSync') {
       S.liveSync = t.checked; localStorage.setItem('liveSync', t.checked ? '1' : '0');
       if (t.checked) syncEspn(true); else render();
+    } else if (t.dataset.paid) {
+      const e = S.entries.get(t.dataset.paid);
+      await updateDoc(doc(db, `${seasonPath}/entries/${t.dataset.paid}`), { paid: t.checked });
+      flash(`${e?.ownerName || e?.teamName || 'Entry'} marked ${t.checked ? 'paid' : 'not paid'}.`);
     } else if (t.dataset.elim) {
       await setDoc(doc(db, `${seasonPath}/public/teams`), { teams: { [t.dataset.elim]: { eliminatedRound: t.value || null } } }, { merge: true });
       flash(`${t.dataset.elim} updated.`);
