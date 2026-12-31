@@ -6,10 +6,11 @@ import {
   reauthenticateWithCredential, EmailAuthProvider, updatePassword,
 } from 'firebase/auth';
 import {
-  collection, doc, onSnapshot, getDoc, getDocFromCache, setDoc, deleteDoc, updateDoc, serverTimestamp, Timestamp, writeBatch,
-  deleteField, disableNetwork, enableNetwork, FieldPath, arrayUnion,
+  collection, doc, onSnapshot, getDoc, getDocFromCache, getDocFromServer, getDocsFromServer, setDoc, deleteDoc, updateDoc, serverTimestamp, Timestamp, writeBatch,
+  deleteField, disableNetwork, enableNetwork, FieldPath, arrayUnion, arrayRemove,
 } from 'firebase/firestore';
 import { ROUNDS, SLOTS, SLOT_POSITIONS, POSITIONS, basePoints, multiplierFor } from './scoring.js';
+import { mergeBuckets, revealPlan } from './picks.js';
 import { syncOnce, fetchPlayoffField, fetchRoster, planPool } from './espn.js';
 
 const ROUND_NAMES = { wildcard: 'Wild Card', divisional: 'Divisional', conference: 'Conference', superbowl: 'Super Bowl' };
@@ -37,7 +38,7 @@ const S = {
   picks: new Map(), // uid -> Map(pickId -> slots)
   draft: {}, // round -> slots being edited
   draftRound: null, boardRound: null, newTeamName: '', msg: null, signupMode: false,
-  adminTab: 'season', adminRound: null, bulk: '',
+  adminTab: 'season', adminRound: null, bulk: '', seasonDraft: {},
   liveSync: localStorage.getItem('liveSync') === '1', syncing: false, syncInfo: null, // ESPN stat sync (commissioner)
 };
 let dataUnsubs = [];
@@ -62,7 +63,7 @@ const kickoff = (team, round) => S.nflTeams.get(team)?.kickoffs?.[round]?.toDate
 const roundOver = (round) => ROUNDS.indexOf(round) < ROUNDS.indexOf(currentRound());
 const started = (team, round) => { if (roundOver(round)) return true; const t = kickoff(team, round); return !!t && Date.now() >= t.getTime(); };
 // Wild Card only: the schedule is in and this team isn't on it.
-const isBye = (team, round) => round === 'wildcard' && !kickoff(team, round) && [...S.nflTeams.values()].some((t) => t.kickoffs?.[round]);
+const isBye = (team, round) => round === 'wildcard' && !kickoff(team, round) && !S.nflTeams.get(team)?.opponents?.[round] && [...S.nflTeams.values()].some((t) => t.kickoffs?.[round]);
 const teamAlive = (team, round) => {
   const elim = S.nflTeams.get(team)?.eliminatedRound;
   return !elim || ROUNDS.indexOf(elim) >= ROUNDS.indexOf(round);
@@ -101,18 +102,20 @@ const sortObj = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v)
 // that player's game has kicked off. (`all` is for the commissioner's
 // "lineup submitted?" counts, which never show names.)
 function lineupsOf(uid, all = false) {
-  const out = {};
+  const byRound = {};
   const mine = uid === S.user?.uid;
   for (const [id, slots] of S.picks.get(uid) || []) {
     const [round, team] = id.split('_');
     if (!mine && !all && !started(team, round)) continue;
-    out[round] ??= { slots: {} };
-    Object.assign(out[round].slots, slots);
+    (byRound[round] ??= []).push([team, slots]);
   }
-  return out;
+  return Object.fromEntries(Object.entries(byRound).map(([round, buckets]) =>
+    [round, { slots: mergeBuckets(buckets, (t) => kickoff(t, round)?.getTime() ?? null) }]));
 }
 
 // ---------- scoring ----------
+// Drop floating-point dust, so equal scores are really equal and tied teams share a rank.
+const cents = (n) => Math.round(n * 100) / 100;
 function scoreEntry(uid) {
   const lu = lineupsOf(uid);
   const byRound = {}; let total = 0;
@@ -125,9 +128,9 @@ function scoreEntry(uid) {
       const st = S.stats.get(`${r}_${pid}`);
       if (st) pts += basePoints(st) * multiplierFor(lu, slot, i);
     }
-    byRound[r] = pts; total += pts;
+    byRound[r] = cents(pts); total += pts;
   });
-  return { byRound, total, lu };
+  return { byRound, total: cents(total), lu };
 }
 
 // ---------- data subscriptions ----------
@@ -265,16 +268,20 @@ async function syncEspn(manual = false) {
       stats: S.stats, finals: espnFinals,
       opponentOf: (team, round) => S.nflTeams.get(team)?.opponents?.[round] ?? null,
       writeKickoff: (team, round, date, opp) => {
-        const e = (kicks[team] ??= { kickoffs: {} }); e.kickoffs[round] = Timestamp.fromDate(date);
+        const e = (kicks[team] ??= {});
+        if (date) (e.kickoffs ??= {})[round] = Timestamp.fromDate(date);
         if (opp) (e.opponents ??= {})[round] = opp;
       },
       writeStat: (id, { pid, round, ...st }) => { ((lines[round] ??= {}))[pid] = st; },
     });
-    if (Object.keys(kicks).length) await setDoc(doc(db, `${seasonPath}/public/teams`), { teams: kicks }, { merge: true });
-    for (const [round, stats] of Object.entries(lines)) await setDoc(doc(db, `${seasonPath}/live/${round}`), { stats }, { merge: true });
+    try {
+      if (Object.keys(kicks).length) await setDoc(doc(db, `${seasonPath}/public/teams`), { teams: kicks }, { merge: true });
+      for (const [round, stats] of Object.entries(lines)) await setDoc(doc(db, `${seasonPath}/live/${round}`), { stats }, { merge: true });
+    } catch (e) { espnFinals.clear(); throw e; } // not saved: read finished games again
     await revealFromAdmin();
-    S.syncInfo = { at: new Date(), ok: true, ...r };
-    if (manual) flash(r.round ? `Synced: ${r.stats} stat line(s), ${r.kickoffs} kickoff(s) updated.` : 'No playoff games this week.');
+    S.syncInfo = { at: new Date(), ok: !r.errors.length, error: r.errors.join(' | '), ...r };
+    if (manual && r.errors.length) flash(`Synced, but could not read ${r.errors.join(' | ')}`, false);
+    else if (manual) flash(r.round ? `Synced: ${r.stats} stat line(s), ${r.kickoffs} kickoff(s) updated.` : 'No playoff games this week.');
   } catch (e) {
     console.error(e);
     S.syncInfo = { at: new Date(), ok: false, error: e.message };
@@ -283,19 +290,39 @@ async function syncEspn(manual = false) {
 }
 setInterval(() => { if (S.liveSync) syncEspn(); }, 60000);
 
-// Backup for the GitHub sync: the commissioner's app sees every pick, so it
-// can copy kicked-off teams' picks into the live documents too.
+// Backup for the GitHub sync: the commissioner may read every pick, so this app can copy
+// kicked-off teams' picks into the live documents too. Everything is read from the server
+// first: this device's copy can be out of date, and what is published here is what everyone sees.
 async function revealFromAdmin() {
   if (!S.isAdmin) return;
-  for (const round of ROUNDS) {
-    const teams = allTeams().filter((t) => started(t, round) && !S.revealedTeams[round]?.has(t));
-    if (!teams.length) continue;
+  const due = (nflTeams, season) => ROUNDS.map((round) => {
+    const shown = S.revealedTeams[round] || new Set(), teams = allTeams();
+    const plan = revealPlan({ round, teams, shown, currentRound: season?.currentRound || 'wildcard', seasonOver: !!season?.seasonOver,
+      kickoffMs: (t) => nflTeams(t)?.kickoffs?.[round]?.toMillis?.() ?? null });
+    // A finished round is public even for teams that never kicked off in it.
+    return { round, hide: plan.hide, show: plan.over ? teams.filter((t) => !shown.has(t)) : plan.show };
+  }).filter((x) => x.show.length || x.hide.length);
+  if (!due((t) => S.nflTeams.get(t), S.season).length) return;
+  const [teamsDoc, seasonDoc, entries] = await Promise.all([getDocFromServer(doc(db, `${seasonPath}/public/teams`)),
+    getDocFromServer(doc(db, seasonPath)), getDocsFromServer(collection(db, `${seasonPath}/entries`))]);
+  const fresh = teamsDoc.data()?.teams || {};
+  for (const { round, show, hide } of due((t) => fresh[t], seasonDoc.data())) {
+    if (hide.length) await setDoc(doc(db, `${seasonPath}/live/${round}`), unreveal(round, hide), { merge: true });
+    if (!show.length) continue;
     const revealed = {};
-    for (const [uid, buckets] of S.picks) {
-      for (const t of teams) { const slots = buckets.get(`${round}_${t}`); if (slots) (revealed[uid] ??= {})[t] = slots; }
-    }
-    await setDoc(doc(db, `${seasonPath}/live/${round}`), { revealed, revealedTeams: arrayUnion(...teams) }, { merge: true });
+    await Promise.all(entries.docs.flatMap(({ id: uid }) => show.map(async (t) => {
+      const d = await getDocFromServer(doc(db, `${seasonPath}/entries/${uid}/picks/${round}_${t}`));
+      if (d.exists()) (revealed[uid] ??= {})[t] = d.data().slots || {};
+    })));
+    await setDoc(doc(db, `${seasonPath}/live/${round}`), { revealed, revealedTeams: arrayUnion(...show) }, { merge: true });
   }
+}
+// Take published picks back after a kickoff was moved later or cleared; they are copied again
+// at the real kickoff.
+function unreveal(round, teams) {
+  const revealed = {};
+  for (const [uid, by] of Object.entries(S.revealed[round] || {})) for (const t of teams) if (by[t]) (revealed[uid] ??= {})[t] = deleteField();
+  return { revealedTeams: arrayRemove(...teams), ...(Object.keys(revealed).length ? { revealed } : {}) };
 }
 
 // ---------- routing ----------
@@ -303,9 +330,17 @@ function route() {
   const parts = location.hash.replace(/^#\/?/, '').split('/');
   return { name: parts[0] || 'standings', arg: parts[1] };
 }
-window.addEventListener('hashchange', () => { S.msg = null; render(true); });
+window.addEventListener('hashchange', () => { S.msg = null; S.seasonDraft = {}; render(true); });
 
 let raf = 0, pending = false;
+// A press and its click must land on the same element: redrawing in between would swallow the
+// click. Hold redraws from the press until just after the click.
+let pressed = false, pressTimer = 0;
+const release = (ms) => { clearTimeout(pressTimer); pressTimer = setTimeout(() => { pressed = false; if (pending) render(); }, ms); };
+addEventListener('pointerdown', () => { pressed = true; release(5000); }, true);
+addEventListener('pointerup', () => release(400), true);
+addEventListener('pointercancel', () => release(0), true);
+addEventListener('click', () => { if (pressed) release(0); }, true);
 document.addEventListener('focusout', () => setTimeout(() => { if (pending) render(); }, 0));
 // iPhone: after a dropdown picker or keyboard closes, Safari can keep the shrunken screen
 // height, leaving the bottom tab bar floating mid-screen until the next scroll. A 1px scroll
@@ -328,18 +363,34 @@ function draw(navigated) {
   // Don't redraw under someone mid-edit (typing, or a dropdown open); catch up when they leave the field.
   const a = document.activeElement;
   const editing = app.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName);
-  if (!navigated && editing) { pending = true; return; }
+  if (!navigated && (editing || pressed)) { pending = true; return; }
   pending = false;
   // iPhone: a field removed while the keyboard is up leaves the screen height wrong (the bottom
   // tab bar floats mid-screen). Leaving the field first lets the keyboard close normally.
   if (editing) a.blur();
-  if (!S.user) { app.innerHTML = viewSignedOut(); return; }
-  if (!dataReady()) { app.innerHTML = viewLoading(); return; }
+  // Signed out, nothing on the page changes by itself: a background redraw would only wipe a typed PIN.
+  if (!S.user) { if (navigated || !document.getElementById('authForm')) show(viewSignedOut(), true); return; }
+  if (!dataReady()) { show(viewLoading(), navigated); return; }
   const r = route();
   app.classList.toggle('wide', r.name === 'board');
   const views = { standings: viewStandings, board: viewBoard, team: viewTeam, lineup: viewLineup, stats: viewStats, rules: viewRules, admin: viewAdmin };
-  app.innerHTML = (views[r.name] || viewStandings)(r.arg);
+  show((views[r.name] || viewStandings)(r.arg), navigated);
 }
+// Put a page on screen. Background updates that change nothing leave it alone, and a redraw of the
+// same page keeps sideways scrolling (board, tabs) and opened sections as they were.
+let shownHtml = '', shownAt = '';
+function show(html, force) {
+  if (!force && html === shownHtml) return;
+  const at = location.hash, same = at === shownAt;
+  const scrolls = same ? [...app.querySelectorAll('.scroll,.tabs,.games')].map((e) => [e.className, e.scrollLeft]) : [];
+  const opened = same ? [...app.querySelectorAll('details')].map((e) => e.open) : [];
+  app.innerHTML = html; shownHtml = html; shownAt = at;
+  app.querySelectorAll('.scroll,.tabs,.games').forEach((e, i) => { if (scrolls[i]?.[1] && scrolls[i][0] === e.className) e.scrollLeft = scrolls[i][1]; });
+  app.querySelectorAll('details').forEach((e, i) => { if (opened[i]) e.open = true; });
+}
+// Same for the header: replacing it would close an open user menu.
+const headerHtml = {};
+function setHeader(id, html) { if (headerHtml[id] !== html) { headerHtml[id] = html; document.getElementById(id).innerHTML = html; } }
 const redrawAdmin = () => render(true);
 
 // On phones the tab bar is fixed to the bottom. iOS misplaces a fixed element that sits inside
@@ -357,13 +408,13 @@ function renderHeader() {
   const r = route().name;
   const links = [['standings', 'Standings', '🏆'], ['board', 'Board', '📋'], ['lineup', 'My Lineup', '✏️'], ['stats', 'Stats', '📊'], ['rules', 'Rules', '📖']];
   if (S.isAdmin) links.push(['admin', 'Admin', '⚙️']);
-  document.getElementById('nav').innerHTML = S.user
+  setHeader('nav', S.user
     ? links.map(([k, label, ico]) => `<a href="#/${k}" class="${r === k || (r === 'team' && k === 'standings') ? 'on' : ''}"><span class="ico">${ico}</span><span>${label}</span></a>`).join('')
-    : '';
-  document.getElementById('user').innerHTML = S.user
+    : '');
+  setHeader('user', S.user
     ? `<details class="usermenu"><summary>${avatar(S.user.displayName || '?', '', !!S.entries.get(S.user.uid)?.paid)}<span class="uname">${esc(S.user.displayName || '')}</span></summary>
         <div class="menu"><button data-act="changepin">Change PIN</button><button data-act="signout">Sign out</button></div></details>`
-    : '';
+    : '');
 }
 
 // Colored initials circle, stable per name.
@@ -886,13 +937,14 @@ async function gh(path, method = 'POST', body = null) {
   if (!r.ok) throw new Error(r.status === 401 ? 'GitHub key rejected (expired or wrong). Save a new one.' : r.status === 403 || r.status === 404 ? 'GitHub key lacks Actions: Read and write on playoff-challenge.' : `GitHub error ${r.status}`);
 }
 
+// Unsaved changes on the Season tab live in S.seasonDraft, so live updates can't undo them.
 function adminSeason() {
-  const s = S.season || {};
+  const s = { entryOpen: S.season?.entryOpen, currentRound: currentRound(), ...S.seasonDraft };
   return `<div class="card">
     <h2>Season ${esc(SEASON_ID)}</h2>
     ${S.season ? '' : '<p class="msg err">Season document missing. Saving will create it.</p>'}
     <p><label><input type="checkbox" id="entryOpen" ${s.entryOpen ? 'checked' : ''}/> Signups open</label></p>
-    <p><label>Current round <select id="currentRound">${ROUNDS.map((r) => `<option value="${r}" ${currentRound() === r ? 'selected' : ''}>${ROUND_NAMES[r]}</option>`).join('')}</select></label></p>
+    <p><label>Current round <select id="currentRound">${ROUNDS.map((r) => `<option value="${r}" ${s.currentRound === r ? 'selected' : ''}>${ROUND_NAMES[r]}</option>`).join('')}</select></label></p>
     <button class="primary" data-act="save-season">Save season</button>
     <p class="muted small">The round moves on by itself when its last game ends: losing teams are marked out and everyone's surviving players are copied into the next round. Change it here only to fix a mistake; a change made here does not copy anyone's players.</p>
     <p class="muted small">Picks lock per player at his team's kickoff. Set kickoff times under <b>Teams &amp; players</b>.</p>
@@ -1105,7 +1157,7 @@ async function saveLineup(round) {
     const id = `${round}_${team}`, ref = doc(db, `${seasonPath}/entries/${me}/picks/${id}`);
     const next = want[team], prev = have.get(id);
     if (JSON.stringify(sortObj(next || {})) === JSON.stringify(sortObj(prev || {}))) continue;
-    if (started(team, round)) throw Object.assign(new Error(`${team} has already kicked off.`), { code: 'kicked-off' });
+    if (started(team, round)) continue; // locked: stays exactly as saved (e.g. a player since removed from the pool)
     if (next) batch.set(ref, { slots: next, updatedAt: serverTimestamp() }); else batch.delete(ref);
     ops++;
   }
@@ -1125,12 +1177,13 @@ document.addEventListener('click', async (ev) => {
     if (d.statsround) { S.statsRound = d.statsround; S.statsGame = ''; render(); return; }
     if (d.statsgame) { S.statsGame = d.statsgame === 'ALL' ? '' : d.statsgame; render(); return; }
     if (d.statspos) { S.statsPos = d.statspos; render(); return; }
-    if (d.admintab) { S.adminTab = d.admintab; S.msg = null; redrawAdmin(); return; }
+    if (d.admintab) { S.adminTab = d.admintab; S.msg = null; S.seasonDraft = {}; redrawAdmin(); return; }
     if (d.clearkick) { await saveKickoff(d.clearkick, ''); return; }
     if (d.adminround) { S.adminRound = d.adminround; redrawAdmin(); return; }
     if (d.delplayer) {
       const p = S.players.get(d.delplayer);
-      if (confirm(`Remove ${p?.name}?`)) { await updateDoc(doc(db, `${seasonPath}/public/players`), new FieldPath('players', d.delplayer), deleteField()); redrawAdmin(); }
+      const inUse = [...S.picks.values()].filter((m) => [...m.values()].some((slots) => Object.values(slots).includes(d.delplayer))).length;
+      if (confirm(`Remove ${p?.name}?${inUse ? `\n\n⚠ He is in ${inUse} lineup(s) and will disappear from them on screen.` : ''}`)) { await updateDoc(doc(db, `${seasonPath}/public/players`), new FieldPath('players', d.delplayer), deleteField()); redrawAdmin(); }
       return;
     }
     switch (d.act) {
@@ -1196,9 +1249,10 @@ document.addEventListener('click', async (ev) => {
       case 'save-season':
         await setDoc(doc(db, seasonPath), {
           name: `${SEASON_ID} NFL Playoff Challenge`,
-          entryOpen: document.getElementById('entryOpen').checked,
-          currentRound: document.getElementById('currentRound').value,
+          // Only what was changed here: the tracker may have moved the round on in the meantime.
+          ...(S.season ? {} : { entryOpen: false, currentRound: 'wildcard' }), ...S.seasonDraft,
         }, { merge: true });
+        S.seasonDraft = {};
         flash('Season saved.');
         break;
       case 'add-players': {
@@ -1218,8 +1272,7 @@ document.addEventListener('click', async (ev) => {
     }
   } catch (e) {
     console.error(e);
-    flash(e.code === 'kicked-off' ? e.message
-      : e.code === 'permission-denied' ? 'Not allowed — a game may have kicked off. Reload and try again.'
+    flash(e.code === 'permission-denied' ? 'Not allowed — a game may have kicked off. Reload and try again.'
       : `Error: ${e.message}`, false);
   }
 });
@@ -1237,7 +1290,13 @@ async function saveKickoff(team, value) {
   const at = value ? new Date(value) : null;
   if (at && isNaN(at)) return;
   if (at && at <= new Date() && !confirm(`${when(at)} has already passed.\n\nSaving it locks ${team}'s ${ROUND_NAMES[round]} picks and shows them to everyone right away. Save it anyway?`)) { render(true); return; }
-  await setDoc(doc(db, `${seasonPath}/public/teams`), { teams: { [team]: { kickoffs: { [round]: at ? Timestamp.fromDate(at) : deleteField() } } } }, { merge: true });
+  const batch = writeBatch(db);
+  batch.set(doc(db, `${seasonPath}/public/teams`), { teams: { [team]: { kickoffs: { [round]: at ? Timestamp.fromDate(at) : deleteField() } } } }, { merge: true });
+  // Already published under the old time, and now open again: hide the picks until the real kickoff.
+  if ((!at || at > new Date()) && !roundOver(round) && !S.season?.seasonOver && S.revealedTeams[round]?.has(team)) {
+    batch.set(doc(db, `${seasonPath}/live/${round}`), unreveal(round, [team]), { merge: true });
+  }
+  await batch.commit();
   note(at ? `${team} kicks off ${when(at)}.` : `${team} kickoff cleared.`);
 }
 document.addEventListener('focusout', (ev) => {
@@ -1254,6 +1313,8 @@ document.addEventListener('change', async (ev) => {
       if (t.value) draft[t.dataset.slot] = t.value; else delete draft[t.dataset.slot];
       S.draft[round] = draft;
       render(true);
+    } else if (t.id === 'entryOpen') { S.seasonDraft = { ...S.seasonDraft, entryOpen: t.checked };
+    } else if (t.id === 'currentRound') { S.seasonDraft = { ...S.seasonDraft, currentRound: t.value };
     } else if (t.id === 'liveSync') {
       S.liveSync = t.checked; localStorage.setItem('liveSync', t.checked ? '1' : '0');
       if (t.checked) syncEspn(true); else render();

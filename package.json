@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "deploy:rules": "firebase deploy --only firestore:rules,firestore:indexes",
+    "test": "node --test test/unit.test.mjs",
     "test:rules": "firebase emulators:exec --only firestore --project demo-playoff \"node --test test/rules.test.mjs\"",
     "admin": "node scripts/admin.mjs",
     "emulators": "firebase emulators:start --only auth,firestore --project demo-playoff",

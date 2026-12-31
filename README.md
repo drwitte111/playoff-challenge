@@ -6,7 +6,7 @@ Playoff fantasy pool: participants sign in with their name and a PIN, set a line
 Replaces the Google Form + spreadsheet workflow.
 
 ## How it works
-- **Players:** "First time here" → name + PIN → Join (team name) → My Lineup → pick 8 → Save. Each pick locks when that player's game kicks off and is revealed on the **Board** at the same moment.
+- **Players:** "First time here" → name + PIN → Join (team name) → My Lineup → fill 9 slots → Save. Each pick locks when that player's game kicks off and is revealed on the **Board** at the same moment.
 - **Commissioner (Admin tab):**
   - *Season*: open/close signups, set current round
   - *Teams & players*: kickoff time per team per round, mark NFL teams eliminated, paste the player pool (`Name, POS, TEAM` per line)
@@ -25,7 +25,7 @@ npm run admin -- reset-pin "Name" 1234     # someone forgot their PIN
 npm run admin -- make-admin "Name"         # add a commissioner
 npm run admin -- create-user "Name" 1234   # create a login for someone
 npm run admin -- load-players players.csv  # bulk-load "Name, POS, TEAM" lines
-npm run admin -- reset-season              # wipe players, stats, kickoffs, entries, picks
+npm run admin -- reset-season              # wipe players, stats, kickoffs, entries, picks; lineups closed until the league is started
 npm run admin -- seed-test                 # 8 fake teams with picks, kickoffs and stats
 npm run admin -- clear-test                # delete just the fake teams
 npm run admin -- prep-sim data/players-2026-sim.csv BUF,SF   # fresh sim: new pool + 8 fake Wild Card teams (keeps real entries)

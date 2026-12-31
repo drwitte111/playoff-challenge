@@ -106,8 +106,10 @@ test('cannot use the same player in two slots', () =>
   assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { RB1: 'saquon-barkley-phi', RB2: 'saquon-barkley-phi', FLEX: 'saquon-barkley-phi' } })));
 test('cannot pick someone who is not in the player pool', () =>
   assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_PHI')), { slots: { RB1: 'made-up-phi' } })));
-test('cannot add a player after his game started', () =>
-  assertFails(setDoc(doc(as('carl'), pick('alice', 'wildcard_KC')), kcPick)));
+test('cannot add a player after his game started', async () => {
+  await env.withSecurityRulesDisabled((ctx) => deleteDoc(doc(ctx.firestore(), pick('alice', 'wildcard_KC'))));
+  await assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_KC')), kcPick));
+});
 test('cannot change a pick after his game started', () =>
   assertFails(setDoc(doc(as('alice'), pick('alice', 'wildcard_KC')), { slots: { QB: 'carson-wentz-kc' } })));
 test('cannot drop a pick after his game started', () =>

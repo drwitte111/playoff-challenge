@@ -15,7 +15,8 @@ const looseName = (s) => s.toLowerCase().replace(/[.'’]/g, '').replace(/\b(jr|
   .replace(/[^a-z0-9]+/g, ' ').trim();
 
 async function getJson(url) {
-  const r = await fetch(url);
+  // One hung request must not stall the tracker.
+  const r = await fetch(url, { signal: AbortSignal.timeout?.(10e3) });
   if (!r.ok) throw new Error(`ESPN ${r.status} for ${url}`);
   return r.json();
 }
@@ -97,6 +98,7 @@ export async function fetchWeek(fallbackRound, week = null, seasonType = 2, year
     id: e.id,
     name: e.shortName,
     date: new Date(e.date),
+    timeSet: e.competitions?.[0]?.timeValid !== false, // false: the date is a midnight placeholder, not a kickoff
     state: e.status?.type?.state, // pre | in | post
     detail: e.status?.type?.shortDetail || '',
     teams: (e.competitions?.[0]?.competitors || []).map((c) => c.team.abbreviation),
@@ -193,7 +195,10 @@ function parseDefense(summary, roster, kickerFor) {
   const seen = new Set();
   for (const { p, offense } of plays) {
     if (seen.has(p.id)) continue; seen.add(p.id);
-    const type = p.type?.text || '', text = p.text || '';
+    const type = p.type?.text || '';
+    // An overturned play's text holds both rulings (only the one after "REVERSED" stands), and a
+    // play wiped out by a penalty ("No Play") never happened.
+    const ruling = (p.text || '').split(/\bREVERSED\b\.?/).pop().trim(), text = /\bNo Play\b/i.test(ruling) ? '' : ruling;
     const start = idOf[p.start?.team?.id] || offense;
     // Blocked field goal or punt: the kicking side has the ball, the other side blocked it.
     if (/^Blocked (Field Goal|Punt)/i.test(type) && def[other(start)]) def[other(start)].blk++;
@@ -249,13 +254,17 @@ const FIELDS = ['passYds', 'rushYds', 'rec', 'recYds', 'td', 'turnovers',
 // (admin SDK) share the logic. Stats a commissioner typed by hand
 // (manual: true) are never overwritten.
 //   players: [{id, name, team}]   kickoffMs(team, round) -> ms | null
+//   writeKickoff(team, round, date | null, opponent | null): date is null while ESPN has no time yet
 //   stats: Map(`${round}_${pid}` -> doc)
 //   finals: optional Map(gameId -> times read after it ended). A finished game
-//   is read FINAL_CHECKS more times (late stat corrections), then skipped.
+//   is read FINAL_CHECKS more times (late stat corrections), then skipped. If saving the
+//   collected stats fails, clear the map so those games are read again.
+//   A game whose box score can't be read is listed in `errors` and tried again next time; the
+//   other games still sync.
 export const FINAL_CHECKS = 5;
 export async function syncOnce({ currentRound, players, kickoffMs, opponentOf = () => null, stats, writeKickoff, writeStat, weekNumber = null, finals = null }) {
   const week = await fetchWeek(currentRound, weekNumber);
-  const res = { round: week.round, week: week.week, postseason: week.postseason, kickoffs: 0, stats: 0, games: [], allGames: week.games };
+  const res = { round: week.round, week: week.week, postseason: week.postseason, kickoffs: 0, stats: 0, games: [], allGames: week.games, errors: [] };
   if (!week.round) return res;
   const poolTeams = new Set(players.map((p) => p.team));
   for (const g of week.games) {
@@ -263,16 +272,17 @@ export async function syncOnce({ currentRound, players, kickoffMs, opponentOf = 
     if (!ours.length) continue;
     res.games.push(g);
     for (const t of ours) {
-      const opp = g.teams.find((x) => x !== t) || null;
-      if (kickoffMs(t, week.round) !== g.date.getTime() || (opp && opponentOf(t, week.round) !== opp)) { await writeKickoff(t, week.round, g.date, opp); res.kickoffs++; }
+      const opp = g.teams.find((x) => x !== t && x !== 'TBD') || null, at = g.timeSet ? g.date : null;
+      if ((at && kickoffMs(t, week.round) !== at.getTime()) || (opp && opponentOf(t, week.round) !== opp)) { await writeKickoff(t, week.round, at, opp); res.kickoffs++; }
     }
     if (g.state === 'pre') continue;
     if (g.state === 'post' && finals) {
-      const n = finals.get(g.id) || 0;
-      if (n >= FINAL_CHECKS) continue;
-      finals.set(g.id, n + 1);
+      if ((finals.get(g.id) || 0) >= FINAL_CHECKS) continue;
     }
-    const lines = matchLines(await fetchBox(g.id), players.filter((p) => ours.includes(p.team)));
+    let lines;
+    try { lines = matchLines(await fetchBox(g.id), players.filter((p) => ours.includes(p.team))); }
+    catch (e) { res.errors.push(`${g.name}: ${e.message}`); continue; }
+    if (g.state === 'post' && finals) finals.set(g.id, (finals.get(g.id) || 0) + 1);
     for (const { pid, ...s } of lines) {
       const id = `${week.round}_${pid}`, prev = stats.get(id);
       if (prev?.manual) continue;
@@ -282,7 +292,7 @@ export async function syncOnce({ currentRound, players, kickoffMs, opponentOf = 
     }
   }
   const soon = Date.now() + LEAD_MINUTES * 60e3;
-  res.active = res.games.some((g) => g.state === 'in' || (g.state === 'pre' && g.date.getTime() <= soon)
+  res.active = res.games.some((g) => g.state === 'in' || (g.state === 'pre' && g.timeSet && g.date.getTime() <= soon)
     || (g.state === 'post' && finals && (finals.get(g.id) || 0) < FINAL_CHECKS));
   return res;
 }

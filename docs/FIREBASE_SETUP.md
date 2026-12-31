@@ -62,6 +62,6 @@ npm run dev           # app against the real project
 - [x] GitHub Pages source set to GitHub Actions
 - [x] Season `2026-27` created (entries open, no lock times yet)
 - [x] Sign-in switched to name + PIN (Email/Password provider on, Google off)
-- [x] Commissioner: David (account created, admin granted)
-- [ ] Player pool: load once the playoff field is set
-- [ ] Lock times: `npm run admin -- set-lock wildcard <ISO time>` per round
+- [x] Commissioner account created, admin granted (use an 8-digit PIN: it protects full control of the pool)
+- [ ] Player pool: Admin > Teams & players > "Load current playoff picture", then "Start the league" once the field is final
+- Kickoff (lock) times come from ESPN on their own; to set one by hand use the Admin tab or `npm run admin -- set-kickoff wildcard KC <ISO time>`

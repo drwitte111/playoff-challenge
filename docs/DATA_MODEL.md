@@ -34,7 +34,7 @@ seasons/{seasonId}                            # e.g. "2026-27"
                            xp, xpMiss, fg, fgYds, fgMiss19,                                   # kickers
                            sacks, defInt, fumRec, ff, safety, blk, dstTd, ptsAllowed, ydsAllowed } }   # defenses
     revealed: { <uid>: { <TEAM>: { <slot>: playerId } } }   # copied by the sync at that team's kickoff
-    revealedTeams: [TEAM, ...]
+    revealedTeams: [TEAM, ...]                              # taken back if that kickoff moves later or is cleared
 
   entries/{uid}                               # one per participant (replaces Google Form)
     teamName, ownerName, createdAt, test?: true, paid?: bool   # paid: commissioner-only (Admin > Entries); shows a green $ badge
@@ -58,7 +58,9 @@ seasons/{seasonId}                            # e.g. "2026-27"
 | Make someone admin | Firebase console only |
 
 Rules also check every pick against the player pool: the player exists, is on the bucket's team,
-plays a position the slot allows, and is not used twice.
+plays a position the slot allows, and is not used twice. They can't compare one team's bucket with
+another's, so if two buckets fill the same slot the player whose game kicked off first counts
+(`mergeBuckets` in `src/picks.js`).
 
 ## Rounds
 
