@@ -86,6 +86,8 @@ const shortOf = (p) => (p.pos === 'DEF' ? `${p.team} D/ST` : shortName(p.name));
 const tinyOf = (p) => (p.pos === 'DEF' ? `${p.team} D` : tinyName(p.name));
 function flash(text, ok = true) { S.msg = { text, ok }; render(true); setTimeout(() => { if (S.msg?.text === text) { S.msg = null; render(); } }, 4000); }
 const toast = document.createElement('div'); toast.id = 'toast'; document.body.appendChild(toast);
+// A message that doesn't replace the page under an open field or picker.
+function note(text, ok = true) { S.msg = { text, ok }; renderToast(); render(); setTimeout(() => { if (S.msg?.text === text) { S.msg = null; renderToast(); render(); } }, 4000); }
 function renderToast() {
   toast.className = S.msg ? `msg ${S.msg.ok ? 'ok' : 'err'} show` : '';
   toast.textContent = S.msg?.text || '';
@@ -1008,10 +1010,11 @@ function adminPlayers() {
   return `${fieldCard()}${adminRoundTabs(round)}
   <div class="card scroll">
     <h2>${ROUND_NAMES[round]}: kickoff times &amp; results</h2>
-    <p class="muted small">Picks of a team's players lock and are revealed at that kickoff (your local time). Changes save right away.</p>
+    <p class="muted small">Picks of a team's players lock and are revealed at that kickoff (your local time). The tracker fills these in from ESPN once the playoff schedule is out, so you rarely need to type one. A time saves when you close the picker; <b>✕ Clear</b> removes it.</p>
     ${teams.length ? `<table><thead><tr><th>Team</th><th>Kickoff</th><th>Status</th></tr></thead><tbody>
       ${teams.map((t) => `<tr><td><b>${esc(t)}</b></td>
-        <td><input type="datetime-local" data-kickoff="${esc(t)}" value="${toLocalInput(kickoff(t, round))}" /></td>
+        <td><div class="row kickrow"><input type="datetime-local" data-kickoff="${esc(t)}" value="${toLocalInput(kickoff(t, round))}" />
+          ${kickoff(t, round) ? `<button class="small" data-clearkick="${esc(t)}" aria-label="Clear ${esc(t)} kickoff">✕ Clear</button>` : ''}</div></td>
         <td><select data-elim="${esc(t)}">
         <option value="">Alive</option>
         ${ROUNDS.map((r) => `<option value="${r}" ${S.nflTeams.get(t)?.eliminatedRound === r ? 'selected' : ''}>Lost in ${ROUND_NAMES[r]}</option>`).join('')}
@@ -1113,7 +1116,7 @@ async function saveLineup(round) {
 
 document.addEventListener('click', async (ev) => {
   if (!ev.target.closest('.usermenu')) document.querySelector('.usermenu')?.removeAttribute('open');
-  const t = ev.target.closest('[data-act],[data-round],[data-boardround],[data-statsround],[data-statspos],[data-statsgame],[data-admintab],[data-adminround],[data-delplayer]');
+  const t = ev.target.closest('[data-act],[data-round],[data-boardround],[data-statsround],[data-statspos],[data-statsgame],[data-admintab],[data-adminround],[data-delplayer],[data-clearkick]');
   if (!t) return;
   const d = t.dataset;
   try {
@@ -1123,6 +1126,7 @@ document.addEventListener('click', async (ev) => {
     if (d.statsgame) { S.statsGame = d.statsgame === 'ALL' ? '' : d.statsgame; render(); return; }
     if (d.statspos) { S.statsPos = d.statspos; render(); return; }
     if (d.admintab) { S.adminTab = d.admintab; S.msg = null; redrawAdmin(); return; }
+    if (d.clearkick) { await saveKickoff(d.clearkick, ''); return; }
     if (d.adminround) { S.adminRound = d.adminround; redrawAdmin(); return; }
     if (d.delplayer) {
       const p = S.players.get(d.delplayer);
@@ -1224,6 +1228,23 @@ document.addEventListener('input', (ev) => {
   if (ev.target.id === 'teamName') S.newTeamName = ev.target.value;
 });
 
+// Kickoff times save when the field is left, not on every change. On an iPhone the date picker
+// fills in the current time the moment it opens; saving (and redrawing) at that point both stored
+// a time nobody chose and cut the picker off from the page, so its Reset button did nothing.
+async function saveKickoff(team, value) {
+  const round = S.adminRound || currentRound();
+  if (value === toLocalInput(kickoff(team, round))) return;
+  const at = value ? new Date(value) : null;
+  if (at && isNaN(at)) return;
+  if (at && at <= new Date() && !confirm(`${when(at)} has already passed.\n\nSaving it locks ${team}'s ${ROUND_NAMES[round]} picks and shows them to everyone right away. Save it anyway?`)) { render(true); return; }
+  await setDoc(doc(db, `${seasonPath}/public/teams`), { teams: { [team]: { kickoffs: { [round]: at ? Timestamp.fromDate(at) : deleteField() } } } }, { merge: true });
+  note(at ? `${team} kicks off ${when(at)}.` : `${team} kickoff cleared.`);
+}
+document.addEventListener('focusout', (ev) => {
+  const t = ev.target;
+  if (t?.dataset?.kickoff) saveKickoff(t.dataset.kickoff, t.value).catch((e) => flash(e.message || 'Could not save the kickoff time.', false));
+});
+
 document.addEventListener('change', async (ev) => {
   const t = ev.target;
   try {
@@ -1243,11 +1264,6 @@ document.addEventListener('change', async (ev) => {
     } else if (t.dataset.elim) {
       await setDoc(doc(db, `${seasonPath}/public/teams`), { teams: { [t.dataset.elim]: { eliminatedRound: t.value || null } } }, { merge: true });
       flash(`${t.dataset.elim} updated.`);
-    } else if (t.dataset.kickoff) {
-      const round = S.adminRound || currentRound(), team = t.dataset.kickoff;
-      const value = t.value ? Timestamp.fromDate(new Date(t.value)) : deleteField();
-      await setDoc(doc(db, `${seasonPath}/public/teams`), { teams: { [team]: { kickoffs: { [round]: value } } } }, { merge: true });
-      flash(t.value ? `${team} kicks off ${when(new Date(t.value))}.` : `${team} kickoff cleared.`);
     } else if (t.dataset.stat) {
       const row = t.closest('[data-statrow]'), pid = row.dataset.statrow;
       const round = S.adminRound || currentRound();
